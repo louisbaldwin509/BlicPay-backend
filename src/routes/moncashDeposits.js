@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { afterDepositConfirmed } from '../utils/kybFee.js';
+import { withFloatHold, FloatBlocked, drawFloat } from '../utils/cardFloat.js';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireVerified } from '../middleware/auth.js';
 import { generateReference } from '../utils/reference.js';
@@ -44,15 +45,24 @@ moncashRouter.post('/start', requireAuth, requireVerified, async (req, res) => {
 
   const reference = generateReference('MCH-');
 
+  // Rezève montan an sou rezèv kat la AVAN n louvri peman MonCash la — si
+  // rezèv la pa ase, kliyan an pa janm rive peye.
+  let deposit;
+  try {
+    deposit = await withFloatHold(numericAmount, null, (db) => db.deposit.create({
+      data: { userId: req.user.id, amount: numericAmount, method: 'moncash', reference },
+    }));
+  } catch (err) {
+    if (err instanceof FloatBlocked) return res.status(err.status).json(err.body);
+    console.error('MonCash hold error:', err);
+    return res.status(500).json({ error: 'Nou pa t kapab kòmanse peman MonCash la — eseye ankò pita.' });
+  }
+
   try {
     const { paymentUrl } = await createMoncashPayment(numericAmount, reference);
-
-    await prisma.deposit.create({
-      data: { userId: req.user.id, amount: numericAmount, method: 'moncash', reference },
-    });
-
     res.status(201).json({ paymentUrl });
   } catch (err) {
+    await prisma.deposit.update({ where: { id: deposit.id }, data: { status: 'rejected' } }).catch(() => {});
     console.error('MonCash start error:', err);
     res.status(502).json({ error: 'Nou pa t kapab kòmanse peman MonCash la — eseye ankò pita.' });
   }
@@ -120,6 +130,7 @@ moncashRouter.get('/callback', async (req, res) => {
       type: 'deposit',
     });
     await afterDepositConfirmed(deposit);
+    await drawFloat(deposit);
 
     res.redirect(`${CLIENT_APP_URL}/depo-konfime`);
   } catch (err) {

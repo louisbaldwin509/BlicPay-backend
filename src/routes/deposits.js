@@ -3,6 +3,7 @@ import { prisma } from '../utils/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { generateReference } from '../utils/reference.js';
 import { notifyAdmins } from '../utils/notify.js';
+import { withFloatHold, FloatBlocked, publicAvailability } from '../utils/cardFloat.js';
 
 export const depositsRouter = Router();
 
@@ -31,15 +32,21 @@ depositsRouter.post('/', requireAuth, async (req, res) => {
   if (method === 'biwo' && !branch?.trim()) {
     return res.status(400).json({ error: 'Chwazi yon siikisal.' });
   }
-  const deposit = await prisma.deposit.create({
-    data: {
-      userId: req.user.id,
-      amount: Math.round(numericAmount),
-      method,
-      branch: method === 'biwo' ? branch.trim() : null,
-      reference: generateReference('DEP-'),
-    },
-  });
+  let deposit;
+  try {
+    deposit = await withFloatHold(Math.round(numericAmount), null, (db) => db.deposit.create({
+      data: {
+        userId: req.user.id,
+        amount: Math.round(numericAmount),
+        method,
+        branch: method === 'biwo' ? branch.trim() : null,
+        reference: generateReference('DEP-'),
+      },
+    }));
+  } catch (err) {
+    if (err instanceof FloatBlocked) return res.status(err.status).json(err.body);
+    throw err;
+  }
   res.status(201).json({ deposit });
 
   // MonCash konfime otomatikman pa yon webhook — pa gen rezon deranje admin
@@ -52,6 +59,12 @@ depositsRouter.post('/', requireAuth, async (req, res) => {
       type: 'deposit',
     });
   }
+});
+
+// Eske kliyan yo ka rechaje kounye a? (rezèv kat la) — app + sit la itilize sa
+// pou grize bouton rechaj yo epi montre montan maksimòm lan.
+depositsRouter.get('/availability', requireAuth, async (req, res) => {
+  res.json(await publicAvailability());
 });
 
 // Used by the app's "refresh" button to poll whether a specific deposit

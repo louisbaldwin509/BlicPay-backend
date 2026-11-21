@@ -283,6 +283,24 @@ model PlatformReserve {
   updatedBy String?
 }
 
+// Rezèv kat la (USDC pre-depoze pa BLICPAY LLC kot emetè kat la). Chak depo
+// kliyan an pran sou rezèv sa a. Si rezèv la twò ba, depo yo limite (oranj)
+// oswa koupe (wouj) otomatikman. Yon sèl liy (id "main"). Montan an santim USD.
+model CardFloat {
+  id              String   @id @default("main")
+  enabled         Boolean  @default(false) // pwoteksyon an aktive? (fò false: pa bloke anyen anvan admin mete l)
+  balanceCents    Int      @default(0)
+  orangeBelowCents Int     @default(100000) // < 1 000 $ → oranj
+  redBelowCents   Int      @default(30000)  // < 300 $ → wouj (depo koupe)
+  orangeMaxCents  Int      @default(5000)   // maks pa depo an oranj: 50 $
+  holdMinutes     Int      @default(30)     // tan yon depo MonCash bloke montan an
+  manualPause     Boolean  @default(false)
+  pauseNote       String?
+  lastLevel       String   @default("green")
+  updatedAt       DateTime @updatedAt
+  updatedBy       String?
+}
+
 // Yon objektif epay yon kliyan kreye pou li menm — lajan ki ladan l separe
 // de balans prensipal la jiskaske li retire l.
 model SavingsGoal {

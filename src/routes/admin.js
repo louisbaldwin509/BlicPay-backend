@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getUsdHtgRate } from '../utils/fxRate.js';
 import { afterDepositConfirmed } from '../utils/kybFee.js';
+import { drawFloat, floatStatus, checkLevelAlert, getFloat } from '../utils/cardFloat.js';
 import { PROFILE_SELECT } from '../utils/clientProfile.js';
 import { sendWelcome } from '../utils/email.js';
 import { isPrivateBeta } from '../utils/access.js';
@@ -604,6 +605,7 @@ adminRouter.post('/deposits/:id/confirm', requireAdminOrAgent, async (req, res) 
     type: 'deposit',
   });
   await afterDepositConfirmed(deposit);
+  await drawFloat(deposit);
 
   res.json({ ok: true, newBalance: updatedUser.balance });
 });
@@ -738,6 +740,55 @@ adminRouter.patch('/reserves/:method', requireAdmin, async (req, res) => {
   res.json({ reserve });
 });
 
+
+// ---------- Rezèv kat la (USDC) ----------
+function floatView(st) {
+  const c = st.cfg;
+  return {
+    enabled: c.enabled, manualPause: c.manualPause, pauseNote: c.pauseNote,
+    level: st.level, rate: st.rate,
+    balanceUsd: c.balanceCents / 100, heldUsd: st.heldCents / 100, availableUsd: st.availableCents / 100,
+    orangeBelowUsd: c.orangeBelowCents / 100, redBelowUsd: c.redBelowCents / 100, orangeMaxUsd: c.orangeMaxCents / 100,
+    holdMinutes: c.holdMinutes, maxDepositUsd: st.maxCents == null ? null : st.maxCents / 100, maxDepositHtg: st.maxHtg,
+    updatedAt: c.updatedAt,
+  };
+}
+
+adminRouter.get('/card-float', requireAdminOrAgent, async (req, res) => {
+  res.json({ float: floatView(await floatStatus()) });
+});
+
+// Sèlman sipè admin: mete balans lan (oswa ajoute USDC), chanje sèy yo, poz manyèl.
+adminRouter.patch('/card-float', requireAdmin, async (req, res) => {
+  const b = req.body || {};
+  const cents = (v) => Math.round(Number(v) * 100);
+  const okUsd = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+  const data = { updatedBy: req.user.id };
+  if (b.balanceUsd !== undefined) { if (!okUsd(b.balanceUsd)) return res.status(400).json({ error: 'Balans lan pa valab.' }); data.balanceCents = cents(b.balanceUsd); }
+  if (b.addUsd !== undefined) {
+    const n = Number(b.addUsd);
+    if (!Number.isFinite(n) || n === 0) return res.status(400).json({ error: 'Montan an pa valab.' });
+    data.balanceCents = { increment: cents(n) };
+  }
+  for (const [k, f] of [['orangeBelowUsd', 'orangeBelowCents'], ['redBelowUsd', 'redBelowCents'], ['orangeMaxUsd', 'orangeMaxCents']]) {
+    if (b[k] !== undefined) { if (!okUsd(b[k])) return res.status(400).json({ error: 'Sèy la pa valab.' }); data[f] = cents(b[k]); }
+  }
+  if (b.holdMinutes !== undefined) {
+    const m = Math.round(Number(b.holdMinutes));
+    if (!Number.isFinite(m) || m < 5 || m > 1440) return res.status(400).json({ error: 'Tan blokaj la dwe ant 5 ak 1440 minit.' });
+    data.holdMinutes = m;
+  }
+  if (b.enabled !== undefined) data.enabled = !!b.enabled;
+  if (b.manualPause !== undefined) { data.manualPause = !!b.manualPause; data.pauseNote = b.manualPause ? (String(b.pauseNote || '').slice(0, 200) || null) : null; }
+  const cur = await getFloat();
+  const orange = data.orangeBelowCents ?? cur.orangeBelowCents;
+  const red = data.redBelowCents ?? cur.redBelowCents;
+  if (red > orange) return res.status(400).json({ error: 'Sèy wouj la dwe pi piti pase sèy oranj lan.' });
+  if (data.balanceCents?.increment && cur.balanceCents + data.balanceCents.increment < 0) return res.status(400).json({ error: 'Balans lan pa ka desann anba 0.' });
+  await prisma.cardFloat.update({ where: { id: 'main' }, data });
+  const st = await checkLevelAlert();
+  res.json({ float: floatView(st) });
+});
 
 adminRouter.post('/sol/requests/:id/approve', requireAdmin, async (req, res) => {
   const { turnIndex } = req.body; // pozisyon 1-endekse (1 = premye plas), opsyonèl

@@ -3,6 +3,7 @@ import { prisma } from '../utils/db.js';
 import { requireAuth, requireVerified } from '../middleware/auth.js';
 import { generateReference } from '../utils/reference.js';
 import { verifyTransactionIdInReceipt, scanReceipt } from '../utils/receiptOcr.js';
+import { withFloatHold, FloatBlocked } from '../utils/cardFloat.js';
 
 export const natcashManualRouter = Router();
 
@@ -77,7 +78,7 @@ natcashManualRouter.post('/', requireAuth, requireVerified, async (req, res) => 
       });
     }
 
-    const deposit = await prisma.deposit.create({
+    const deposit = await withFloatHold(numericAmount, purpose, (db) => db.deposit.create({
       data: {
         userId: req.user.id,
         amount: numericAmount,
@@ -88,10 +89,11 @@ natcashManualRouter.post('/', requireAuth, requireVerified, async (req, res) => 
         proofImage,
         proofMimeType,
       },
-    });
+    }));
 
     res.status(201).json({ deposit });
   } catch (err) {
+    if (err instanceof FloatBlocked) return res.status(err.status).json(err.body);
     // Si de moun soumèt EGZAKTEMAN menm ID tranzaksyon an anmenmtan, tcheke
     // rapid pi wo a (findUnique) ka pa sifi pou kont li — baz done a bloke
     // doub la kanmenm gras a kontrent @unique la (kòd erè Prisma P2002).
