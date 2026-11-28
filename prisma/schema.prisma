@@ -600,3 +600,30 @@ model PlatformFee {
 
   @@index([userId])
 }
+
+// Demann kont Antrepriz (fòmilè "Pale ak ekip la" sou sit la — pa yon kont ankò)
+model BusinessLead {
+  id             String   @id @default(uuid())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  companyName    String
+  legalForm      String?
+  sector         String?
+  city           String?
+  country        String?
+  website        String?
+  employeesRange String?
+  monthlyVolume  String?
+  contactName    String
+  jobTitle       String?
+  email          String
+  phone          String
+  message        String?
+  lang           String   @default("fr")
+  status         String   @default("nouveau") // nouveau | contacte | converti | rejete
+  adminNote      String?
+  ip             String?
+
+  @@index([status, createdAt])
+  @@index([email])
+}

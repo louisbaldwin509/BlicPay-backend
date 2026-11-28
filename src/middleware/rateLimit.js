@@ -20,3 +20,12 @@ export const diditStartLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Twòp demand verifikasyon — tann yon ti moman epi eseye ankò.' },
 });
+
+// Fòmilè demann Antrepriz (piblik): pa plis pase 5 demann pou menm IP la nan yon èdtan.
+export const leadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Trop de demandes — réessayez dans un moment.' },
+});

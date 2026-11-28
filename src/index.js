@@ -1,3 +1,4 @@
+import { businessLeadsRouter, adminBusinessLeadsRouter } from './routes/businessLeads.js';
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
@@ -56,6 +57,8 @@ app.use('/verification-requests', verificationRequestsRouter);
 app.use('/admin', adminVerificationRequestsRouter);
 app.use('/support', supportRouter);
 app.use('/admin', adminSupportRouter);
+app.use('/business-leads', businessLeadsRouter);
+app.use('/admin', adminBusinessLeadsRouter);
 app.use('/notifications', notificationsRouter);
 app.use('/pockets', pocketsRouter);
 app.use('/sol', solRouter);
