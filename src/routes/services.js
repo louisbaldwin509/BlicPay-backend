@@ -396,9 +396,11 @@ servicesRouter.get('/orders/:id', async (req, res) => {
 
 // ---------- Admin ----------
 
-adminServicesRouter.use(requireAuth, requireAdmin);
+// ATANSYON: sèlman requireAuth nan .use() — PA requireAdmin. Wout sa a monte sou '/admin'
+// AVAN adminRouter prensipal la; yon requireAdmin global ta bloke ajan yo sou TOUT /admin/*.
+adminServicesRouter.use(requireAuth);
 
-adminServicesRouter.get('/services/balance', async (req, res) => {
+adminServicesRouter.get('/services/balance', requireAdmin, async (req, res) => {
   try {
     res.json({ sandbox: isSandbox, balance: await getAccountBalance() });
   } catch (err) {
@@ -406,7 +408,7 @@ adminServicesRouter.get('/services/balance', async (req, res) => {
   }
 });
 
-adminServicesRouter.get('/services/orders', async (req, res) => {
+adminServicesRouter.get('/services/orders', requireAdmin, async (req, res) => {
   const where = req.query.status ? { status: String(req.query.status) } : {};
   const orders = await prisma.serviceOrder.findMany({
     where,
@@ -418,7 +420,7 @@ adminServicesRouter.get('/services/orders', async (req, res) => {
 });
 
 // Verifye yon kòmand "processing" kote Reloadly: konfime l oswa ranbouse l.
-adminServicesRouter.post('/services/orders/:id/check', async (req, res) => {
+adminServicesRouter.post('/services/orders/:id/check', requireAdmin, async (req, res) => {
   const o = await prisma.serviceOrder.findUnique({ where: { id: req.params.id } });
   if (!o) return res.status(404).json({ error: 'Kòmand pa jwenn.' });
   if (o.status !== 'processing') return res.json({ order: o, message: 'Kòmand sa a deja fini.' });
