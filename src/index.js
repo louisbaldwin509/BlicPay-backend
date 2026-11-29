@@ -30,6 +30,7 @@ import { translateResponses } from './utils/i18n.js';
 import { profileRouter } from './routes/profile.js';
 import { businessRouter, adminBusinessRouter } from './routes/business.js';
 import { complianceRouter } from './routes/compliance.js';
+import { servicesRouter, adminServicesRouter } from './routes/services.js';
 import { auditMiddleware, loginAuditMiddleware } from './utils/audit.js';
 const app = express();
 app.set('trust proxy', 1); // Railway mete app la dèyè yon pwoksi — san sa, express-rate-limit plante
@@ -64,6 +65,7 @@ app.use('/pockets', pocketsRouter);
 app.use('/sol', solRouter);
 app.use('/pin', pinRouter);
 app.use('/admin', complianceRouter);
+app.use('/admin', adminServicesRouter);
 app.use('/admin', adminBusinessRouter);
 app.use('/admin', adminRouter);
 app.use('/merchant/auth', merchantAuthRouter);
@@ -71,6 +73,7 @@ app.use('/merchant', merchantRouter);
 app.use('/payments', paymentsRouter);
 app.use('/profile', profileRouter);
 app.use('/business', businessRouter);
+app.use('/services', servicesRouter);
 // Catch-all error handler — keeps unexpected errors from leaking stack
 // traces to clients while still logging them for you to debug.
 app.use((err, req, res, next) => {

@@ -77,6 +77,7 @@ model User {
   platformFees      PlatformFee[]
   trustedDevices    TrustedDevice[]
   biometricKeys     BiometricKey[]
+  serviceOrders     ServiceOrder[]
 }
 
 model Deposit {
@@ -626,4 +627,35 @@ model BusinessLead {
 
   @@index([status, createdAt])
   @@index([email])
+}
+
+// Acha sèvis via Reloadly: rechaj telefòn (airtime) oswa kat kado (giftcard).
+// Balans lan retire anvan apèl Reloadly a; si li echwe, li ranbouse (status "refunded").
+model ServiceOrder {
+  id                 String    @id @default(cuid()) // sèvi kòm customIdentifier kote Reloadly
+  userId             String
+  kind               String    // "airtime" | "giftcard"
+  status             String    @default("processing") // "processing" | "success" | "refunded"
+  productId          Int?      // operatorId (rechaj) oswa productId (kat kado)
+  productName        String
+  operatorName       String?
+  recipientPhone     String?   // 509XXXXXXXX
+  faceValueUsd       Float?    // valè kat kado a
+  amountHtg          Int       // goud ki rive sou telefòn nan / valè kat la an goud
+  feeHtg             Int
+  totalHtg           Int       // sa ki retire sou balans kliyan an
+  costUsd            Float?    // sa Reloadly retire sou kont BLICPay
+  fxRate             Float?    // tal USD→HTG itilize a
+  providerTxId       String?
+  cardNumber         String?
+  pinCode            String?
+  redeemInstructions String?
+  errorMessage       String?
+  createdAt          DateTime  @default(now())
+  completedAt        DateTime?
+  refundedAt         DateTime?
+  user               User      @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([status])
 }
