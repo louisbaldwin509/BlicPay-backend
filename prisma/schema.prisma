@@ -659,3 +659,36 @@ model ServiceOrder {
   @@index([userId])
   @@index([status])
 }
+
+// Chat an dirèk sou sit la (stil Zendesk): yon vizitè oswa yon kliyan ↔ ekip sipò a.
+model ChatConversation {
+  id             String        @id @default(cuid())
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  visitorKey     String        @unique // sekrè vizitè a kenbe nan navigatè l
+  userId         String?       // si moun nan te konekte
+  name           String?
+  email          String?
+  lang           String        @default("fr")
+  page           String?
+  status         String        @default("open") // open | closed
+  lastMessageAt  DateTime      @default(now())
+  unreadAgent    Int           @default(0)
+  unreadVisitor  Int           @default(0)
+  ip             String?
+  messages       ChatMessage[]
+
+  @@index([status, lastMessageAt])
+}
+
+model ChatMessage {
+  id             String           @id @default(cuid())
+  conversationId String
+  conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender         String           // visitor | agent | system
+  agentName      String?
+  body           String
+  createdAt      DateTime         @default(now())
+
+  @@index([conversationId, createdAt])
+}

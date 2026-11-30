@@ -29,3 +29,7 @@ export const leadLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Trop de demandes — réessayez dans un moment.' },
 });
+
+// Chat piblik: limite kreyasyon konvèsasyon ak mesaj pou chak IP.
+export const chatStartLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 8, standardHeaders: true, legacyHeaders: false, message: { error: 'Trop de conversations — réessayez plus tard.' } });
+export const chatMsgLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'Trop de messages — patientez un instant.' } });

@@ -1,3 +1,4 @@
+import { chatRouter, adminChatRouter } from './routes/chat.js';
 import { businessLeadsRouter, adminBusinessLeadsRouter } from './routes/businessLeads.js';
 import 'dotenv/config';
 import express from 'express';
@@ -59,6 +60,8 @@ app.use('/admin', adminVerificationRequestsRouter);
 app.use('/support', supportRouter);
 app.use('/admin', adminSupportRouter);
 app.use('/business-leads', businessLeadsRouter);
+app.use('/chat', chatRouter);
+app.use('/admin', adminChatRouter);
 app.use('/admin', adminBusinessLeadsRouter);
 app.use('/notifications', notificationsRouter);
 app.use('/pockets', pocketsRouter);
