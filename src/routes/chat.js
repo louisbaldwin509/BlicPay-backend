@@ -4,7 +4,7 @@ import { Router } from 'express';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireAdminOrAgent } from '../middleware/auth.js';
 import { chatStartLimiter, chatMsgLimiter } from '../middleware/rateLimit.js';
-import { notifyAdmins } from '../utils/notify.js';
+import { notifyAdmins, notifyUser } from '../utils/notify.js';
 import { sendEmail, renderEmail, emailEnabled } from '../utils/email.js';
 
 // ---------------------------------------------------------------------------
@@ -44,6 +44,21 @@ async function loadForVisitor(req) {
   return a.length === b.length && crypto.timingSafeEqual(a, b) ? c : null;
 }
 
+// Depatman yo (tankou "groups" Zendesk)
+export const DEPARTMENTS = {
+  general: ['Sipò jeneral', 'Support général', 'General support'],
+  deposits: ['Depo ak retrè', 'Dépôts et retraits', 'Deposits & withdrawals'],
+  cards: ['Kat ak rechaj', 'Cartes et recharges', 'Cards & top-ups'],
+  business: ['Kont Pwo ak Antrepriz', 'Comptes Pro et Entreprise', 'Pro & Business accounts'],
+  compliance: ['Verifikasyon (KYC)', 'Vérification (KYC)', 'Verification (KYC)'],
+  tech: ['Pwoblèm teknik', 'Problème technique', 'Technical issue'],
+};
+const LI = { ht: 0, fr: 1, en: 2 };
+const transferText = (lang, dep) => {
+  const d = DEPARTMENTS[dep][LI[lang] ?? 1];
+  return { ht: `Nou transfere konvèsasyon ou an bay sèvis « ${d} ». Yon ajan ap reponn ou isit la.`, fr: `Votre conversation a été transmise au service « ${d} ». Un agent va vous répondre ici.`, en: `Your conversation was transferred to “${d}”. An agent will reply here.` }[lang] || '';
+};
+
 const pubMsg = (m) => ({ id: m.id, sender: m.sender, agentName: m.agentName, body: m.body, createdAt: m.createdAt });
 
 chatRouter.post('/conversations', chatStartLimiter, async (req, res) => {
@@ -75,7 +90,7 @@ chatRouter.get('/conversations/:id', async (req, res) => {
   try {
     const c = await loadForVisitor(req);
     if (!c) return res.status(404).json({ error: 'Conversation introuvable.' });
-    const messages = await prisma.chatMessage.findMany({ where: { conversationId: c.id }, orderBy: { createdAt: 'asc' }, take: 300 });
+    const messages = await prisma.chatMessage.findMany({ where: { conversationId: c.id, sender: { not: 'note' } }, orderBy: { createdAt: 'asc' }, take: 300 });
     if (c.unreadVisitor && req.query.read === '1') await prisma.chatConversation.update({ where: { id: c.id }, data: { unreadVisitor: 0 } });
     res.json({ id: c.id, status: c.status, unread: req.query.read === '1' ? 0 : c.unreadVisitor, messages: messages.map(pubMsg) });
   } catch (err) {
@@ -104,14 +119,18 @@ chatRouter.post('/conversations/:id/messages', chatMsgLimiter, async (req, res) 
 adminChatRouter.get('/chat', requireAdminOrAgent, async (req, res) => {
   try {
     const status = ['open', 'closed'].includes(req.query.status) ? req.query.status : 'open';
+    const where = { status };
+    if (req.query.view === 'mine') where.assignedToId = req.user.id;
+    if (req.query.view === 'unassigned') where.assignedToId = null;
+    if (DEPARTMENTS[req.query.department]) where.department = req.query.department;
     const convs = await prisma.chatConversation.findMany({
-      where: { status }, orderBy: { lastMessageAt: 'desc' }, take: 200,
-      include: { messages: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      where, orderBy: { lastMessageAt: 'desc' }, take: 200,
+      include: { messages: { where: { sender: { not: 'note' } }, orderBy: { createdAt: 'desc' }, take: 1 } },
     });
     const unreadTotal = await prisma.chatConversation.aggregate({ _sum: { unreadAgent: true }, where: { status: 'open' } });
     res.json({
       unreadTotal: unreadTotal._sum.unreadAgent || 0,
-      conversations: convs.map((c) => ({ id: c.id, name: c.name, email: c.email, userId: c.userId, lang: c.lang, page: c.page, status: c.status, lastMessageAt: c.lastMessageAt, unread: c.unreadAgent, createdAt: c.createdAt, last: c.messages[0] ? pubMsg(c.messages[0]) : null })),
+      conversations: convs.map((c) => ({ id: c.id, name: c.name, email: c.email, userId: c.userId, lang: c.lang, page: c.page, status: c.status, department: c.department, assignedToId: c.assignedToId, assignedToName: c.assignedToName, lastMessageAt: c.lastMessageAt, unread: c.unreadAgent, createdAt: c.createdAt, last: c.messages[0] ? pubMsg(c.messages[0]) : null })),
     });
   } catch (err) {
     console.error('admin chat list', err);
@@ -126,7 +145,7 @@ adminChatRouter.get('/chat/:id', requireAdminOrAgent, async (req, res) => {
     if (c.unreadAgent) await prisma.chatConversation.update({ where: { id: c.id }, data: { unreadAgent: 0 } });
     let user = null;
     if (c.userId) user = await prisma.user.findUnique({ where: { id: c.userId }, select: { id: true, fullName: true, clientId: true, phone: true, email: true } }).catch(() => null);
-    res.json({ conversation: { id: c.id, name: c.name, email: c.email, lang: c.lang, page: c.page, status: c.status, createdAt: c.createdAt, user }, messages: c.messages.map(pubMsg) });
+    res.json({ conversation: { id: c.id, name: c.name, email: c.email, lang: c.lang, page: c.page, status: c.status, department: c.department, assignedToId: c.assignedToId, assignedToName: c.assignedToName, createdAt: c.createdAt, user }, messages: c.messages.map(pubMsg) });
   } catch (err) {
     console.error('admin chat get', err);
     res.status(500).json({ error: 'Erreur.' });
@@ -142,7 +161,7 @@ adminChatRouter.post('/chat/:id/messages', requireAdminOrAgent, async (req, res)
     const agent = await prisma.user.findUnique({ where: { id: req.user.id }, select: { fullName: true } });
     const agentName = (agent?.fullName || 'BLICPay').split(' ')[0];
     const m = await prisma.chatMessage.create({ data: { conversationId: c.id, sender: 'agent', agentName, body } });
-    await prisma.chatConversation.update({ where: { id: c.id }, data: { status: 'open', lastMessageAt: new Date(), unreadVisitor: { increment: 1 }, unreadAgent: 0 } });
+    await prisma.chatConversation.update({ where: { id: c.id }, data: { status: 'open', lastMessageAt: new Date(), unreadVisitor: { increment: 1 }, unreadAgent: 0, ...(c.assignedToId ? {} : { assignedToId: req.user.id, assignedToName: agent?.fullName || null }) } });
     // Si vizitè a te kite yon imèl, nou voye repons lan ba li tou.
     if (c.email && emailEnabled()) {
       const T = {
@@ -164,6 +183,74 @@ adminChatRouter.post('/chat/:id/status', requireAdminOrAgent, async (req, res) =
     const status = req.body?.status === 'closed' ? 'closed' : 'open';
     const c = await prisma.chatConversation.update({ where: { id: req.params.id }, data: { status, unreadAgent: 0 } });
     res.json({ id: c.id, status: c.status });
+  } catch {
+    res.status(404).json({ error: 'Introuvable.' });
+  }
+});
+
+// Lis ekip la (pou transfere bay yon ajan)
+adminChatRouter.get('/chat-team', requireAdminOrAgent, async (req, res) => {
+  try {
+    const team = await prisma.user.findMany({ where: { role: { in: ['admin', 'agent'] }, blocked: false, deletedAt: null }, select: { id: true, fullName: true, role: true }, orderBy: { fullName: 'asc' } });
+    res.json({ team, departments: Object.fromEntries(Object.entries(DEPARTMENTS).map(([k, v]) => [k, v[1]])) });
+  } catch (err) {
+    console.error('chat team', err);
+    res.status(500).json({ error: 'Erreur.' });
+  }
+});
+
+// Pran konvèsasyon an an chaj
+adminChatRouter.post('/chat/:id/assign', requireAdminOrAgent, async (req, res) => {
+  try {
+    const me = await prisma.user.findUnique({ where: { id: req.user.id }, select: { fullName: true } });
+    const c = await prisma.chatConversation.update({ where: { id: req.params.id }, data: { assignedToId: req.user.id, assignedToName: me?.fullName || null } });
+    res.json({ id: c.id, assignedToId: c.assignedToId, assignedToName: c.assignedToName });
+  } catch {
+    res.status(404).json({ error: 'Introuvable.' });
+  }
+});
+
+// Transfere bay yon lòt depatman ak/oswa yon lòt ajan (tankou Zendesk)
+adminChatRouter.post('/chat/:id/transfer', requireAdminOrAgent, async (req, res) => {
+  try {
+    const c = await prisma.chatConversation.findUnique({ where: { id: req.params.id } });
+    if (!c) return res.status(404).json({ error: 'Introuvable.' });
+    const department = DEPARTMENTS[req.body?.department] ? req.body.department : c.department;
+    let assignedToId = null; let assignedToName = null;
+    if (req.body?.assignedToId) {
+      const a = await prisma.user.findFirst({ where: { id: req.body.assignedToId, role: { in: ['admin', 'agent'] }, blocked: false, deletedAt: null }, select: { id: true, fullName: true } });
+      if (!a) return res.status(400).json({ error: 'Agent introuvable.' });
+      assignedToId = a.id; assignedToName = a.fullName;
+    }
+    const me = await prisma.user.findUnique({ where: { id: req.user.id }, select: { fullName: true } });
+    const note = clean(req.body?.note, MAX);
+    const depChanged = department !== c.department;
+    const ops = [];
+    // Nòt entèn pou ekip la (vizitè a pa wè l)
+    const who = [depChanged ? `→ ${DEPARTMENTS[department][1]}` : null, assignedToName ? `→ ${assignedToName}` : null].filter(Boolean).join(' ');
+    ops.push(prisma.chatMessage.create({ data: { conversationId: c.id, sender: 'note', agentName: (me?.fullName || '').split(' ')[0] || null, body: `Transfert ${who || ''}${note ? `\n${note}` : ''}`.trim() } }));
+    // Mesaj sistèm pou vizitè a si depatman an chanje
+    if (depChanged) ops.push(prisma.chatMessage.create({ data: { conversationId: c.id, sender: 'system', body: transferText(c.lang, department) } }));
+    ops.push(prisma.chatConversation.update({ where: { id: c.id }, data: { department, assignedToId, assignedToName, status: 'open', unreadAgent: 1, ...(depChanged ? { unreadVisitor: { increment: 1 } } : {}) } }));
+    await prisma.$transaction(ops);
+    const label = `${c.name || 'Visiteur'} — ${DEPARTMENTS[department][1]}`;
+    if (assignedToId && assignedToId !== req.user.id) notifyUser(assignedToId, { title: 'Chat transféré vers vous', body: label, type: 'support' }).catch(() => {});
+    else notifyAdmins({ title: 'Chat transféré', body: label, type: 'support' }).catch(() => {});
+    res.json({ ok: true, department, assignedToId, assignedToName });
+  } catch (err) {
+    console.error('chat transfer', err);
+    res.status(500).json({ error: 'Erreur.' });
+  }
+});
+
+// Nòt entèn (vizib pou ekip la sèlman)
+adminChatRouter.post('/chat/:id/notes', requireAdminOrAgent, async (req, res) => {
+  try {
+    const body = clean(req.body?.message, MAX);
+    if (!body) return res.status(400).json({ error: 'Note vide.' });
+    const me = await prisma.user.findUnique({ where: { id: req.user.id }, select: { fullName: true } });
+    const m = await prisma.chatMessage.create({ data: { conversationId: req.params.id, sender: 'note', agentName: (me?.fullName || '').split(' ')[0] || null, body } });
+    res.status(201).json({ message: pubMsg(m) });
   } catch {
     res.status(404).json({ error: 'Introuvable.' });
   }

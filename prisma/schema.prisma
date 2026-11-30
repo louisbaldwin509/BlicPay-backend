@@ -675,17 +675,22 @@ model ChatConversation {
   lastMessageAt  DateTime      @default(now())
   unreadAgent    Int           @default(0)
   unreadVisitor  Int           @default(0)
+  department     String        @default("general") // general | deposits | cards | business | compliance | tech
+  assignedToId   String?
+  assignedToName String?
   ip             String?
   messages       ChatMessage[]
 
   @@index([status, lastMessageAt])
+  @@index([department, status])
+  @@index([assignedToId, status])
 }
 
 model ChatMessage {
   id             String           @id @default(cuid())
   conversationId String
   conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender         String           // visitor | agent | system
+  sender         String           // visitor | agent | system | note (nòt entèn, vizitè a pa wè l)
   agentName      String?
   body           String
   createdAt      DateTime         @default(now())
