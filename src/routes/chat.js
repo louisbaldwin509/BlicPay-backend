@@ -61,6 +61,48 @@ const transferText = (lang, dep) => {
 
 const pubMsg = (m) => ({ id: m.id, sender: m.sender, agentName: m.agentName, body: m.body, createdAt: m.createdAt });
 
+
+// ---------------- An liy / pa an liy ----------------
+const TZ = 'America/Port-au-Prince';
+async function getSettings() {
+  return (await prisma.chatSetting.findUnique({ where: { id: 'main' } })) || { mode: 'auto', days: '1,2,3,4,5,6', startTime: '08:00', endTime: '18:00' };
+}
+function isOnline(st) {
+  if (st.mode === 'online') return true;
+  if (st.mode === 'offline') return false;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday);
+  const now = `${parts.hour}:${parts.minute}`;
+  return st.days.split(',').map(Number).includes(day) && now >= st.startTime && now < st.endTime;
+}
+
+// Alèt imèl pou ekip la lè yon kliyan ekri (sèlman lè pa gen mesaj ki deja ap tann)
+async function emailTeam(conv, body) {
+  try {
+    if (!emailEnabled()) return;
+    let to = (process.env.SUPPORT_ALERT_EMAILS || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (!to.length) {
+      const admins = await prisma.user.findMany({ where: { role: 'admin', blocked: false, deletedAt: null, email: { not: null } }, select: { email: true } });
+      to = admins.map((a) => a.email);
+    }
+    const rows = [['Nom', conv.name], ['E-mail', conv.email], ['Page', conv.page], ['Langue', conv.lang]];
+    for (const addr of to) {
+      sendEmail({ to: addr, subject: `💬 Nouveau message — ${conv.name || 'Visiteur'}`, html: renderEmail({ lang: 'fr', badge: 'Chat', tone: 'blue', title: 'Un client vous a écrit', intro: body.slice(0, 600), rows }), text: `${conv.name || 'Visiteur'} : ${body}` }).catch((e) => console.error('[chat] alert', e.message));
+    }
+  } catch (e) { console.error('[chat] alert', e.message); }
+}
+
+const OFFLINE_NOTE = {
+  fr: 'Nous sommes actuellement hors ligne. Nous vous répondrons par e-mail et ici dès notre retour.',
+  ht: 'Nou pa an liy kounye a. N ap reponn ou pa imèl ak isit la depi nou tounen.',
+  en: 'We’re offline right now. We’ll reply by email and here as soon as we’re back.',
+};
+
+chatRouter.get('/status', async (req, res) => {
+  try { const st = await getSettings(); res.json({ online: isOnline(st), hours: { days: st.days.split(',').map(Number), start: st.startTime, end: st.endTime, timezone: TZ } }); }
+  catch { res.json({ online: false }); }
+});
+
 chatRouter.post('/conversations', chatStartLimiter, async (req, res) => {
   try {
     const body = clean(req.body?.message, MAX);
@@ -72,16 +114,18 @@ chatRouter.post('/conversations', chatStartLimiter, async (req, res) => {
     if (!name || name.length < 2) return res.status(400).json({ error: ERR[0], field: 'name' });
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ error: ERR[1], field: 'email' });
     const visitorKey = crypto.randomBytes(24).toString('hex');
+    const online = isOnline(await getSettings());
     const userId = optionalUserId(req);
     const conv = await prisma.chatConversation.create({
       data: {
         visitorKey, userId, lang, name, email: email.toLowerCase(),
         page: clean(req.body?.page, 120), ip: String(req.ip || '').slice(0, 60), unreadAgent: 1,
-        messages: { create: [{ sender: 'visitor', body }, { sender: 'system', body: WELCOME[lang] }] },
+        messages: { create: [{ sender: 'visitor', body }, { sender: 'system', body: online ? WELCOME[lang] : OFFLINE_NOTE[lang] }] },
       },
       include: { messages: { orderBy: { createdAt: 'asc' } } },
     });
     notifyAdmins({ title: 'Nouveau message (chat)', body: `${conv.name || 'Visiteur'}: ${body.slice(0, 120)}`, type: 'support' }).catch(() => {});
+    emailTeam(conv, body);
     res.status(201).json({ id: conv.id, key: visitorKey, status: conv.status, messages: conv.messages.map(pubMsg) });
   } catch (err) {
     console.error('chat start', err);
@@ -110,7 +154,10 @@ chatRouter.post('/conversations/:id/messages', chatMsgLimiter, async (req, res) 
     if (!body) return res.status(400).json({ error: 'Message vide.' });
     const m = await prisma.chatMessage.create({ data: { conversationId: c.id, sender: 'visitor', body } });
     await prisma.chatConversation.update({ where: { id: c.id }, data: { status: 'open', lastMessageAt: new Date(), unreadAgent: { increment: 1 } } });
-    if (c.status === 'closed' || c.unreadAgent === 0) notifyAdmins({ title: 'Nouveau message (chat)', body: `${c.name || 'Visiteur'}: ${body.slice(0, 120)}`, type: 'support' }).catch(() => {});
+    if (c.status === 'closed' || c.unreadAgent === 0) {
+      notifyAdmins({ title: 'Nouveau message (chat)', body: `${c.name || 'Visiteur'}: ${body.slice(0, 120)}`, type: 'support' }).catch(() => {});
+      emailTeam(c, body);
+    }
     res.status(201).json({ message: pubMsg(m) });
   } catch (err) {
     console.error('chat msg', err);
@@ -257,4 +304,49 @@ adminChatRouter.post('/chat/:id/notes', requireAdminOrAgent, async (req, res) =>
   } catch {
     res.status(404).json({ error: 'Introuvable.' });
   }
+});
+
+// ---------------- Repons tou pare ----------------
+const DEFAULT_MACROS = [
+  ['Salutation', 'Bonjour 👋 Merci de nous avoir écrit. Comment puis-je vous aider ?'],
+  ['Recharger avec MonCash', 'Dans l’app BLICPay, touchez « Recharger », choisissez MonCash, entrez le montant et suivez les étapes. Le solde est crédité dès la confirmation.'],
+  ['Vérification KYC', 'Pour vérifier votre compte : Réglages → Vérifier mon identité. Préparez une pièce d’identité valide ; un selfie vous sera demandé.'],
+  ['Demander le numéro client', 'Pouvez-vous m’indiquer votre numéro client BLICPay (BP-xxxxxx) ? Ne m’envoyez jamais votre code PIN ni votre mot de passe.'],
+  ['Clôture', 'Avez-vous besoin d’autre chose ? Merci d’avoir choisi BLICPay et excellente journée !'],
+];
+adminChatRouter.get('/chat-macros', requireAdminOrAgent, async (req, res) => {
+  try {
+    if ((await prisma.chatMacro.count()) === 0) await prisma.chatMacro.createMany({ data: DEFAULT_MACROS.map(([title, body]) => ({ title, body })) });
+    res.json({ macros: await prisma.chatMacro.findMany({ orderBy: { title: 'asc' } }) });
+  } catch (err) { console.error('macros', err); res.status(500).json({ error: 'Erreur.' }); }
+});
+adminChatRouter.post('/chat-macros', requireAdminOrAgent, async (req, res) => {
+  const title = clean(req.body?.title, 80); const body = clean(req.body?.body, MAX);
+  if (!title || !body) return res.status(400).json({ error: 'Titre et texte requis.' });
+  try {
+    const m = req.body?.id
+      ? await prisma.chatMacro.update({ where: { id: String(req.body.id) }, data: { title, body } })
+      : await prisma.chatMacro.create({ data: { title, body, createdBy: req.user.id } });
+    res.status(201).json({ macro: m });
+  } catch { res.status(404).json({ error: 'Introuvable.' }); }
+});
+adminChatRouter.delete('/chat-macros/:id', requireAdminOrAgent, async (req, res) => {
+  try { await prisma.chatMacro.delete({ where: { id: req.params.id } }); res.json({ ok: true }); }
+  catch { res.status(404).json({ error: 'Introuvable.' }); }
+});
+
+// ---------------- Paramèt (orè / mòd) ----------------
+adminChatRouter.get('/chat-settings', requireAdminOrAgent, async (req, res) => {
+  const st = await getSettings();
+  res.json({ settings: { mode: st.mode, days: st.days.split(',').map(Number), start: st.startTime, end: st.endTime }, online: isOnline(st) });
+});
+adminChatRouter.put('/chat-settings', requireAdminOrAgent, async (req, res) => {
+  try {
+    const mode = ['auto', 'online', 'offline'].includes(req.body?.mode) ? req.body.mode : 'auto';
+    const days = Array.isArray(req.body?.days) ? req.body.days.map(Number).filter((d) => d >= 0 && d <= 6) : [1, 2, 3, 4, 5, 6];
+    const hhmm = (v, d) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : d);
+    const data = { mode, days: [...new Set(days)].sort().join(','), startTime: hhmm(req.body?.start, '08:00'), endTime: hhmm(req.body?.end, '18:00') };
+    const st = await prisma.chatSetting.upsert({ where: { id: 'main' }, create: { id: 'main', ...data }, update: data });
+    res.json({ settings: { mode: st.mode, days: st.days.split(',').map(Number), start: st.startTime, end: st.endTime }, online: isOnline(st) });
+  } catch (err) { console.error('chat settings', err); res.status(500).json({ error: 'Erreur.' }); }
 });
