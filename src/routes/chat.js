@@ -67,12 +67,15 @@ chatRouter.post('/conversations', chatStartLimiter, async (req, res) => {
     if (!body) return res.status(400).json({ error: 'Message vide.' });
     const lang = LANGS.includes(req.body?.lang) ? req.body.lang : 'fr';
     const email = clean(req.body?.email, 160);
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Adresse e-mail invalide.' });
+    const name = clean(req.body?.name, 80);
+    const ERR = { fr: ['Veuillez indiquer votre nom.', 'Veuillez indiquer une adresse e-mail valide.'], ht: ['Tanpri mete non ou.', 'Tanpri mete yon adrès imèl valab.'], en: ['Please enter your name.', 'Please enter a valid email address.'] }[lang];
+    if (!name || name.length < 2) return res.status(400).json({ error: ERR[0], field: 'name' });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ error: ERR[1], field: 'email' });
     const visitorKey = crypto.randomBytes(24).toString('hex');
     const userId = optionalUserId(req);
     const conv = await prisma.chatConversation.create({
       data: {
-        visitorKey, userId, lang, name: clean(req.body?.name, 80), email: email?.toLowerCase() || null,
+        visitorKey, userId, lang, name, email: email.toLowerCase(),
         page: clean(req.body?.page, 120), ip: String(req.ip || '').slice(0, 60), unreadAgent: 1,
         messages: { create: [{ sender: 'visitor', body }, { sender: 'system', body: WELCOME[lang] }] },
       },
