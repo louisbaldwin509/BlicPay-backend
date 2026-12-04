@@ -703,6 +703,8 @@ model ServiceSetting {
   id            String   @id @default("main")
   enabled       Boolean  @default(true) // false = tout acha sispann (bouton "pause")
   dailyLimitHtg Int      @default(25000) // maksimòm yon kliyan ka depanse sou 24 è
+  dailyLimitUsd Float    @default(500) // maksimòm total yon kliyan ka depanse sou 24 è (USD)
+  giftLimitUsd  Float    @default(200) // ladan l, maksimòm pou kat kado (valè kat yo, USD)
   fundingPct    Float    @default(2) // kou pou rechaje kont Reloadly la (frè kat/bank + chanj), an %
   updatedAt     DateTime @updatedAt
   updatedBy     String?

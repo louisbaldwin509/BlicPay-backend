@@ -41,17 +41,26 @@ let settingsCache = { at: 0, v: null };
 async function serviceSettings({ fresh = false } = {}) {
   if (!fresh && settingsCache.v && Date.now() - settingsCache.at < 30_000) return settingsCache.v;
   const row = await prisma.serviceSetting.findUnique({ where: { id: 'main' } }).catch(() => null);
-  const v = { enabled: row?.enabled ?? true, dailyLimitHtg: row?.dailyLimitHtg ?? Number(process.env.SERVICES_DAILY_LIMIT_HTG || 25000), fundingPct: row?.fundingPct ?? 2 };
+  const v = { enabled: row?.enabled ?? true, dailyLimitUsd: row?.dailyLimitUsd ?? 500, giftLimitUsd: row?.giftLimitUsd ?? 200, fundingPct: row?.fundingPct ?? 2 };
   setFundingPct(v.fundingPct);
   settingsCache = { at: Date.now(), v };
   return v;
 }
 const DAY = 24 * 60 * 60 * 1000;
-// Kantite kliyan an depanse sou 24 è (kòmand ki pa ranbouse)
-const spentLast24h = async (db, userId) => (await db.serviceOrder.aggregate({
-  where: { userId, status: { not: 'refunded' }, createdAt: { gte: new Date(Date.now() - DAY) } },
-  _sum: { totalHtg: true },
-}))._sum.totalHtg || 0;
+// Kantite kliyan an depanse sou 24 è (kòmand ki pa ranbouse), an USD:
+//   totalUsd = tout sa li peye (rechaj + kat), konvèti ak to chak kòmand
+//   giftUsd  = valè kat kado li achte
+async function spentLast24h(db, userId) {
+  const rows = await db.serviceOrder.findMany({
+    where: { userId, status: { not: 'refunded' }, createdAt: { gte: new Date(Date.now() - DAY) } },
+    select: { kind: true, totalHtg: true, fxRate: true, faceValueUsd: true },
+  });
+  return rows.reduce((a, o) => ({
+    totalUsd: a.totalUsd + (o.fxRate ? o.totalHtg / o.fxRate : 0),
+    giftUsd: a.giftUsd + (o.kind === 'giftcard' ? o.faceValueUsd || 0 : 0),
+  }), { totalUsd: 0, giftUsd: 0 });
+}
+const r2 = (n) => Math.max(0, Math.floor(n * 100) / 100);
 const PAUSED = { error: 'Sèvis sa a pa disponib pou kounye a. Eseye ankò pita.', code: 'PAUSED' };
 
 const UNAVAILABLE = { error: 'Sèvis sa a pa disponib pou montan sa a kounye a. Eseye yon montan pi piti oswa retounen pita.', code: 'UNAVAILABLE' };
@@ -80,8 +89,11 @@ async function debitAndCreateOrder(userId, data) {
     });
     if (upd.count === 0) throw new Error('INSUFFICIENT_BALANCE');
     // Limit pa jou: tcheke APRE nou bloke liy kliyan an pou de acha an menm tan pa depase l
-    const { dailyLimitHtg } = await serviceSettings();
-    if (dailyLimitHtg > 0 && (await spentLast24h(tx, userId)) + data.totalHtg > dailyLimitHtg) throw new Error('DAILY_LIMIT');
+    const { dailyLimitUsd, giftLimitUsd } = await serviceSettings();
+    const used = await spentLast24h(tx, userId);
+    const thisUsd = data.fxRate ? data.totalHtg / data.fxRate : 0;
+    if (dailyLimitUsd > 0 && used.totalUsd + thisUsd > dailyLimitUsd + 0.01) throw new Error('DAILY_LIMIT');
+    if (data.kind === 'giftcard' && giftLimitUsd > 0 && used.giftUsd + (data.faceValueUsd || 0) > giftLimitUsd + 0.001) throw new Error('GIFT_LIMIT');
     return tx.serviceOrder.create({ data: { userId, status: 'processing', ...data } });
   });
 }
@@ -134,17 +146,31 @@ function providerMessage(err) {
   return err instanceof ReloadlyError ? err.message : 'Erè enkoni';
 }
 
-async function dailyLimitError(userId) {
-  const { dailyLimitHtg } = await serviceSettings();
-  const left = Math.max(0, dailyLimitHtg - (await spentLast24h(prisma, userId)));
-  return { error: `Ou rive nan limit ${dailyLimitHtg.toLocaleString('fr-FR')} HTG pa 24 è pou rechaj ak kat kado. Ou ka depanse ankò ${left.toLocaleString('fr-FR')} HTG kounye a.`, code: 'DAILY_LIMIT', remainingHtg: left };
+// Tcheke limit yo deja nan etap pri a pou kliyan an pa rive jis nan PIN pou l refize
+async function limitProblem(userId, { totalHtg, fxRate, giftUsd = 0 }) {
+  const { dailyLimitUsd, giftLimitUsd } = await serviceSettings();
+  const used = await spentLast24h(prisma, userId);
+  if (giftUsd && giftLimitUsd > 0 && used.giftUsd + giftUsd > giftLimitUsd + 0.001) return dailyLimitError(userId, 'GIFT_LIMIT');
+  if (dailyLimitUsd > 0 && fxRate && used.totalUsd + totalHtg / fxRate > dailyLimitUsd + 0.01) return dailyLimitError(userId, 'DAILY_LIMIT');
+  return null;
+}
+
+async function dailyLimitError(userId, code) {
+  const { dailyLimitUsd, giftLimitUsd } = await serviceSettings();
+  const used = await spentLast24h(prisma, userId);
+  if (code === 'GIFT_LIMIT') {
+    const left = r2(giftLimitUsd - used.giftUsd);
+    return { error: `Limit kat kado a se $${giftLimitUsd} pa 24 è. Ou ka achte ankò pou $${left} kounye a.`, code, remainingUsd: left };
+  }
+  const left = r2(dailyLimitUsd - used.totalUsd);
+  return { error: `Limit rechaj ak kat kado a se $${dailyLimitUsd} pa 24 è. Ou ka depanse ankò anviwon $${left} kounye a.`, code: 'DAILY_LIMIT', remainingUsd: left };
 }
 
 // GET /services/limits → limit kliyan an (pou app la ka montre l)
 servicesRouter.get('/limits', async (req, res) => {
   const st = await serviceSettings();
   const used = await spentLast24h(prisma, req.user.id);
-  res.json({ enabled: st.enabled, dailyLimitHtg: st.dailyLimitHtg, usedHtg: used, remainingHtg: st.dailyLimitHtg > 0 ? Math.max(0, st.dailyLimitHtg - used) : null });
+  res.json({ enabled: st.enabled, dailyLimitUsd: st.dailyLimitUsd, giftLimitUsd: st.giftLimitUsd, usedUsd: r2(used.totalUsd), giftUsedUsd: r2(used.giftUsd), remainingUsd: r2(st.dailyLimitUsd - used.totalUsd), giftRemainingUsd: r2(Math.min(st.giftLimitUsd - used.giftUsd, st.dailyLimitUsd - used.totalUsd)) });
 });
 
 // ---------- Rechaj telefòn ----------
@@ -202,6 +228,8 @@ servicesRouter.post('/airtime/quote', async (req, res) => {
     const { rate } = await getUsdHtgRate();
     const q = quoteAirtime({ operator: op, amountHtg, usdHtg: rate });
     if (!canCover(await spendableUsd(), q.costUsd)) return res.status(409).json(UNAVAILABLE);
+    const lim = await limitProblem(req.user.id, { totalHtg: q.totalHtg, fxRate: rate });
+    if (lim) return res.status(400).json(lim);
     res.json({ quote: q });
   } catch (err) {
     console.error('airtime quote', err.message);
@@ -258,7 +286,7 @@ servicesRouter.post('/airtime', requireVerified, async (req, res) => {
     consume(quote.costUsd);
   } catch (err) {
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
-    if (err.message === 'DAILY_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id));
+    if (err.message === 'DAILY_LIMIT' || err.message === 'GIFT_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id, err.message));
     console.error('service debit', err.message);
     return res.status(500).json({ error: 'Operasyon an pa pase. Eseye ankò.' }); // Express 4 pa trape erè async — pa kite demann lan kwoke
   }
@@ -359,6 +387,8 @@ servicesRouter.post('/giftcards/quote', async (req, res) => {
     const { rate } = await getUsdHtgRate();
     const q = quoteGiftCard({ product: p, rule, unitPrice, usdHtg: rate });
     if (!canCover(await spendableUsd(), q.costUsd)) return res.status(409).json(UNAVAILABLE);
+    const lim = await limitProblem(req.user.id, { totalHtg: q.totalHtg, fxRate: rate, giftUsd: unitPrice });
+    if (lim) return res.status(400).json(lim);
     res.json({ quote: q, notice: rule.notice });
   } catch (err) {
     console.error('giftcard quote', err.message);
@@ -425,7 +455,7 @@ servicesRouter.post('/giftcards', requireVerified, async (req, res) => {
     consume(quote.costUsd);
   } catch (err) {
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
-    if (err.message === 'DAILY_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id));
+    if (err.message === 'DAILY_LIMIT' || err.message === 'GIFT_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id, err.message));
     console.error('service debit', err.message);
     return res.status(500).json({ error: 'Operasyon an pa pase. Eseye ankò.' }); // Express 4 pa trape erè async — pa kite demann lan kwoke
   }
@@ -516,10 +546,11 @@ adminServicesRouter.get('/services/settings', requireAdmin, async (req, res) => 
 adminServicesRouter.put('/services/settings', requireAdmin, async (req, res) => {
   const data = {};
   if (typeof req.body?.enabled === 'boolean') data.enabled = req.body.enabled;
-  if (req.body?.dailyLimitHtg != null) {
-    const n = Math.round(Number(req.body.dailyLimitHtg));
-    if (!Number.isFinite(n) || n < 0 || n > 10_000_000) return res.status(400).json({ error: 'Limit la pa valab.' });
-    data.dailyLimitHtg = n;
+  for (const k of ['dailyLimitUsd', 'giftLimitUsd']) {
+    if (req.body?.[k] == null) continue;
+    const n = Math.round(Number(req.body[k]) * 100) / 100;
+    if (!Number.isFinite(n) || n < 0 || n > 100_000) return res.status(400).json({ error: 'Limit la pa valab.' });
+    data[k] = n;
   }
   if (req.body?.fundingPct != null) {
     const f = Number(req.body.fundingPct);
