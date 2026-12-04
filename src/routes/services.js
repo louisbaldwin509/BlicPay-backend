@@ -31,6 +31,10 @@ import {
 // Sèvis BLICPay: rechaj telefòn (Digicel/Natcom) + kat kado (Amazon, eBay, Netflix).
 // Kliyan an peye ak balans BLICPay li (HTG). Lajan an retire ANVAN apèl
 // Reloadly a; si Reloadly refize, li ranbouse otomatikman.
+import { spendableUsd, canCover, consume, alertLow } from '../utils/reloadlyFloat.js';
+
+const UNAVAILABLE = { error: 'Sèvis sa a pa disponib pou montan sa a kounye a. Eseye yon montan pi piti oswa retounen pita.', code: 'UNAVAILABLE' };
+
 export const servicesRouter = Router();
 export const adminServicesRouter = Router();
 
@@ -116,9 +120,23 @@ servicesRouter.get('/airtime/detect', async (req, res) => {
     const op = await detectOperator(phone);
     const { rate } = await getUsdHtgRate();
     const opts = airtimeOptions(op);
+    const spend = await spendableUsd();
+    const costOf = (htg) => quoteAirtime({ operator: op, amountHtg: htg, usdHtg: rate }).costUsd;
+    if (opts.type === 'FIXED') {
+      opts.unavailable = opts.values.filter((v) => !canCover(spend, costOf(v)));
+    } else if (spend == null) {
+      opts.maxAvailable = 0;
+    } else {
+      // pi gwo montan kont lan ka kouvri (pa depase max operatè a)
+      const perHtg = costOf(1000) / 1000;
+      opts.maxAvailable = Math.min(opts.max, Math.floor(spend / 1.02 / perHtg));
+    }
+    const available = opts.type === 'FIXED' ? opts.unavailable.length < opts.values.length : opts.maxAvailable >= opts.min;
+    if (!available) alertLow('Yon kliyan pa t ka fè yon rechaj paske kont Reloadly la pa gen ase lajan.');
     const sample = opts.type === 'FIXED' ? opts.values[0] : Math.max(opts.min, 100);
     res.json({
       phone,
+      available,
       operator: { id: op.operatorId ?? op.id, name: op.name, logo: op.logoUrls?.[0] || null },
       options: opts,
       exampleQuote: sample ? quoteAirtime({ operator: op, amountHtg: sample, usdHtg: rate }) : null,
@@ -143,7 +161,9 @@ servicesRouter.post('/airtime/quote', async (req, res) => {
       return res.status(400).json({ error: 'Chwazi youn nan montan yo pwopoze yo.' });
     }
     const { rate } = await getUsdHtgRate();
-    res.json({ quote: quoteAirtime({ operator: op, amountHtg, usdHtg: rate }) });
+    const q = quoteAirtime({ operator: op, amountHtg, usdHtg: rate });
+    if (!canCover(await spendableUsd(), q.costUsd)) return res.status(409).json(UNAVAILABLE);
+    res.json({ quote: q });
   } catch (err) {
     console.error('airtime quote', err.message);
     res.status(502).json({ error: 'Sèvis rechaj la pa disponib kounye a.' });
@@ -172,6 +192,10 @@ servicesRouter.post('/airtime', requireVerified, async (req, res) => {
     }
     const { rate } = await getUsdHtgRate();
     quote = { ...quoteAirtime({ operator: op, amountHtg, usdHtg: rate }), rate, supportsLocal: opts.supportsLocal };
+    if (!canCover(await spendableUsd({ fresh: true }), quote.costUsd)) {
+      alertLow(`Yon rechaj ${amountHtg} HTG bloke: kont Reloadly la pa gen ase lajan.`);
+      return res.status(409).json(UNAVAILABLE);
+    }
   } catch (err) {
     console.error('airtime prepare', err.message);
     return res.status(502).json({ error: 'Sèvis rechaj la pa disponib kounye a.' });
@@ -191,6 +215,7 @@ servicesRouter.post('/airtime', requireVerified, async (req, res) => {
       costUsd: quote.costUsd,
       fxRate: quote.rate,
     });
+    consume(quote.costUsd);
   } catch (err) {
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
     console.error('service debit', err.message);
@@ -248,12 +273,17 @@ async function allowedProducts() {
 // GET /services/giftcards → kat yo disponib ak pri an goud.
 servicesRouter.get('/giftcards', async (req, res) => {
   try {
-    const [items, { rate }] = await Promise.all([allowedProducts(), getUsdHtgRate()]);
+    const [items, { rate }, spend] = await Promise.all([allowedProducts(), getUsdHtgRate(), spendableUsd()]);
     res.json({
       products: items.map(({ p, rule }) => {
         const denoms = giftCardDenominations(p);
         const sampleValue = denoms.type === 'FIXED' ? denoms.values : [denoms.min, 25, 50, 100].filter((v) => v >= denoms.min && v <= denoms.max);
+        const prices = [...new Set(sampleValue)].map((v) => {
+          const q = quoteGiftCard({ product: p, rule, unitPrice: v, usdHtg: rate });
+          return { ...q, available: canCover(spend, q.costUsd) };
+        });
         return {
+          available: prices.some((x) => x.available),
           productId: p.productId,
           name: p.productName,
           brand: p.brand?.brandName || null,
@@ -261,7 +291,7 @@ servicesRouter.get('/giftcards', async (req, res) => {
           currency: 'USD',
           denominations: denoms,
           notice: rule.notice,
-          prices: [...new Set(sampleValue)].map((v) => quoteGiftCard({ product: p, rule, unitPrice: v, usdHtg: rate })),
+          prices,
         };
       }),
     });
@@ -285,7 +315,9 @@ servicesRouter.post('/giftcards/quote', async (req, res) => {
     if (!rule) return res.status(404).json({ error: 'Kat sa a pa disponib.' });
     if (!isValidDenomination(p, unitPrice)) return res.status(400).json({ error: 'Valè sa a pa disponib pou kat sa a.' });
     const { rate } = await getUsdHtgRate();
-    res.json({ quote: quoteGiftCard({ product: p, rule, unitPrice, usdHtg: rate }), notice: rule.notice });
+    const q = quoteGiftCard({ product: p, rule, unitPrice, usdHtg: rate });
+    if (!canCover(await spendableUsd(), q.costUsd)) return res.status(409).json(UNAVAILABLE);
+    res.json({ quote: q, notice: rule.notice });
   } catch (err) {
     console.error('giftcard quote', err.message);
     res.status(502).json({ error: 'Kat kado yo pa disponib kounye a.' });
@@ -324,6 +356,10 @@ servicesRouter.post('/giftcards', requireVerified, async (req, res) => {
     if (!isValidDenomination(p, unitPrice)) return res.status(400).json({ error: 'Valè sa a pa disponib pou kat sa a.' });
     ({ rate } = await getUsdHtgRate());
     quote = quoteGiftCard({ product: p, rule, unitPrice, usdHtg: rate });
+    if (!canCover(await spendableUsd({ fresh: true }), quote.costUsd)) {
+      alertLow(`Yon kat kado ${p.productName} $${unitPrice} bloke: kont Reloadly la pa gen ase lajan.`);
+      return res.status(409).json(UNAVAILABLE);
+    }
   } catch (err) {
     console.error('giftcard prepare', err.message);
     return res.status(502).json({ error: 'Kat kado yo pa disponib kounye a.' });
@@ -343,6 +379,7 @@ servicesRouter.post('/giftcards', requireVerified, async (req, res) => {
       fxRate: rate,
       redeemInstructions: p.redeemInstruction?.concise || null,
     });
+    consume(quote.costUsd);
   } catch (err) {
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
     console.error('service debit', err.message);
@@ -402,7 +439,7 @@ adminServicesRouter.use(requireAuth);
 
 adminServicesRouter.get('/services/balance', requireAdmin, async (req, res) => {
   try {
-    res.json({ sandbox: isSandbox, balance: await getAccountBalance() });
+    res.json({ sandbox: isSandbox, balance: await getAccountBalance(), spendableUsd: await spendableUsd({ fresh: true }) });
   } catch (err) {
     res.status(502).json({ error: `Reloadly: ${providerMessage(err)}` });
   }
