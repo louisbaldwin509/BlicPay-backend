@@ -706,6 +706,8 @@ model ServiceSetting {
   fundingPct    Float    @default(2) // kou pou rechaje kont Reloadly la (frè kat/bank + chanj), an %
   updatedAt     DateTime @updatedAt
   updatedBy     String?
+}
+
 // Repons tou pare pou chat la (ajan an tape "/" pou chwazi youn)
 model ChatMacro {
   id        String   @id @default(cuid())
