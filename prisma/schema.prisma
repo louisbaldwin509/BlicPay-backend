@@ -697,3 +697,12 @@ model ChatMessage {
 
   @@index([conversationId, createdAt])
 }
+
+// Paramèt Sèvis yo (rechaj + kat kado) — chanje nan panèl admin lan (id = "main")
+model ServiceSetting {
+  id            String   @id @default("main")
+  enabled       Boolean  @default(true) // false = tout acha sispann (bouton "pause")
+  dailyLimitHtg Int      @default(25000) // maksimòm yon kliyan ka depanse sou 24 è
+  updatedAt     DateTime @updatedAt
+  updatedBy     String?
+}

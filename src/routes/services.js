@@ -33,6 +33,25 @@ import {
 // Reloadly a; si Reloadly refize, li ranbouse otomatikman.
 import { spendableUsd, canCover, consume, alertLow } from '../utils/reloadlyFloat.js';
 
+import { seal, open as unseal } from '../utils/secretBox.js';
+
+// ---------- Paramèt (pause + limit pa jou) ----------
+let settingsCache = { at: 0, v: null };
+async function serviceSettings({ fresh = false } = {}) {
+  if (!fresh && settingsCache.v && Date.now() - settingsCache.at < 30_000) return settingsCache.v;
+  const row = await prisma.serviceSetting.findUnique({ where: { id: 'main' } }).catch(() => null);
+  const v = { enabled: row?.enabled ?? true, dailyLimitHtg: row?.dailyLimitHtg ?? Number(process.env.SERVICES_DAILY_LIMIT_HTG || 25000) };
+  settingsCache = { at: Date.now(), v };
+  return v;
+}
+const DAY = 24 * 60 * 60 * 1000;
+// Kantite kliyan an depanse sou 24 è (kòmand ki pa ranbouse)
+const spentLast24h = async (db, userId) => (await db.serviceOrder.aggregate({
+  where: { userId, status: { not: 'refunded' }, createdAt: { gte: new Date(Date.now() - DAY) } },
+  _sum: { totalHtg: true },
+}))._sum.totalHtg || 0;
+const PAUSED = { error: 'Sèvis sa a pa disponib pou kounye a. Eseye ankò pita.', code: 'PAUSED' };
+
 const UNAVAILABLE = { error: 'Sèvis sa a pa disponib pou montan sa a kounye a. Eseye yon montan pi piti oswa retounen pita.', code: 'UNAVAILABLE' };
 
 export const servicesRouter = Router();
@@ -58,6 +77,9 @@ async function debitAndCreateOrder(userId, data) {
       data: { balance: { decrement: data.totalHtg } },
     });
     if (upd.count === 0) throw new Error('INSUFFICIENT_BALANCE');
+    // Limit pa jou: tcheke APRE nou bloke liy kliyan an pou de acha an menm tan pa depase l
+    const { dailyLimitHtg } = await serviceSettings();
+    if (dailyLimitHtg > 0 && (await spentLast24h(tx, userId)) + data.totalHtg > dailyLimitHtg) throw new Error('DAILY_LIMIT');
     return tx.serviceOrder.create({ data: { userId, status: 'processing', ...data } });
   });
 }
@@ -88,7 +110,7 @@ function publicOrder(o, { withCode = false } = {}) {
     feeHtg: o.feeHtg,
     totalHtg: o.totalHtg,
     createdAt: o.createdAt,
-    ...(withCode ? { cardNumber: o.cardNumber, pinCode: o.pinCode, redeemInstructions: o.redeemInstructions } : {}),
+    ...(withCode ? { cardNumber: unseal(o.cardNumber), pinCode: unseal(o.pinCode), redeemInstructions: o.redeemInstructions } : {}),
   };
 }
 
@@ -110,6 +132,19 @@ function providerMessage(err) {
   return err instanceof ReloadlyError ? err.message : 'Erè enkoni';
 }
 
+async function dailyLimitError(userId) {
+  const { dailyLimitHtg } = await serviceSettings();
+  const left = Math.max(0, dailyLimitHtg - (await spentLast24h(prisma, userId)));
+  return { error: `Ou rive nan limit ${dailyLimitHtg.toLocaleString('fr-FR')} HTG pa 24 è pou rechaj ak kat kado. Ou ka depanse ankò ${left.toLocaleString('fr-FR')} HTG kounye a.`, code: 'DAILY_LIMIT', remainingHtg: left };
+}
+
+// GET /services/limits → limit kliyan an (pou app la ka montre l)
+servicesRouter.get('/limits', async (req, res) => {
+  const st = await serviceSettings();
+  const used = await spentLast24h(prisma, req.user.id);
+  res.json({ enabled: st.enabled, dailyLimitHtg: st.dailyLimitHtg, usedHtg: used, remainingHtg: st.dailyLimitHtg > 0 ? Math.max(0, st.dailyLimitHtg - used) : null });
+});
+
 // ---------- Rechaj telefòn ----------
 
 // GET /services/airtime/detect?phone=3712xxxx → operatè + montan posib.
@@ -117,6 +152,7 @@ servicesRouter.get('/airtime/detect', async (req, res) => {
   const phone = normalizeHaitiPhone(req.query.phone);
   if (!phone) return res.status(400).json({ error: 'Antre yon nimewo Ayiti 8 chif.' });
   try {
+    const paused = !(await serviceSettings()).enabled;
     const op = await detectOperator(phone);
     const { rate } = await getUsdHtgRate();
     const opts = airtimeOptions(op);
@@ -131,8 +167,8 @@ servicesRouter.get('/airtime/detect', async (req, res) => {
       const perHtg = costOf(1000) / 1000;
       opts.maxAvailable = Math.min(opts.max, Math.floor(spend / 1.02 / perHtg));
     }
-    const available = opts.type === 'FIXED' ? opts.unavailable.length < opts.values.length : opts.maxAvailable >= opts.min;
-    if (!available) alertLow('Yon kliyan pa t ka fè yon rechaj paske kont Reloadly la pa gen ase lajan.');
+    const available = !paused && (opts.type === 'FIXED' ? opts.unavailable.length < opts.values.length : opts.maxAvailable >= opts.min);
+    if (!available && !paused) alertLow('Yon kliyan pa t ka fè yon rechaj paske kont Reloadly la pa gen ase lajan.');
     const sample = opts.type === 'FIXED' ? opts.values[0] : Math.max(opts.min, 100);
     res.json({
       phone,
@@ -149,6 +185,7 @@ servicesRouter.get('/airtime/detect', async (req, res) => {
 
 // POST /services/airtime/quote { operatorId, amountHtg }
 servicesRouter.post('/airtime/quote', async (req, res) => {
+  if (!(await serviceSettings()).enabled) return res.status(503).json(PAUSED);
   const amountHtg = Math.round(Number(req.body.amountHtg));
   if (!Number.isFinite(amountHtg) || amountHtg <= 0) return res.status(400).json({ error: 'Montan an pa valab.' });
   try {
@@ -172,6 +209,7 @@ servicesRouter.post('/airtime/quote', async (req, res) => {
 
 // POST /services/airtime { phone, operatorId, amountHtg, pin }
 servicesRouter.post('/airtime', requireVerified, async (req, res) => {
+  if (!(await serviceSettings({ fresh: true })).enabled) return res.status(503).json(PAUSED);
   const phone = normalizeHaitiPhone(req.body.phone);
   const amountHtg = Math.round(Number(req.body.amountHtg));
   if (!phone) return res.status(400).json({ error: 'Antre yon nimewo Ayiti 8 chif.' });
@@ -218,6 +256,7 @@ servicesRouter.post('/airtime', requireVerified, async (req, res) => {
     consume(quote.costUsd);
   } catch (err) {
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
+    if (err.message === 'DAILY_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id));
     console.error('service debit', err.message);
     return res.status(500).json({ error: 'Operasyon an pa pase. Eseye ankò.' }); // Express 4 pa trape erè async — pa kite demann lan kwoke
   }
@@ -273,14 +312,14 @@ async function allowedProducts() {
 // GET /services/giftcards → kat yo disponib ak pri an goud.
 servicesRouter.get('/giftcards', async (req, res) => {
   try {
-    const [items, { rate }, spend] = await Promise.all([allowedProducts(), getUsdHtgRate(), spendableUsd()]);
+    const [items, { rate }, spend, st] = await Promise.all([allowedProducts(), getUsdHtgRate(), spendableUsd(), serviceSettings()]);
     res.json({
       products: items.map(({ p, rule }) => {
         const denoms = giftCardDenominations(p);
         const sampleValue = denoms.type === 'FIXED' ? denoms.values : [denoms.min, 25, 50, 100].filter((v) => v >= denoms.min && v <= denoms.max);
         const prices = [...new Set(sampleValue)].map((v) => {
           const q = quoteGiftCard({ product: p, rule, unitPrice: v, usdHtg: rate });
-          return { ...q, available: canCover(spend, q.costUsd) };
+          return { ...q, available: st.enabled && canCover(spend, q.costUsd) };
         });
         return {
           available: prices.some((x) => x.available),
@@ -309,6 +348,7 @@ async function loadGiftCard(productId) {
 
 // POST /services/giftcards/quote { productId, unitPrice }
 servicesRouter.post('/giftcards/quote', async (req, res) => {
+  if (!(await serviceSettings()).enabled) return res.status(503).json(PAUSED);
   const unitPrice = Number(req.body.unitPrice);
   try {
     const { p, rule } = await loadGiftCard(req.body.productId);
@@ -331,7 +371,7 @@ async function attachCodes(orderId, transactionId) {
     if (!c) return null;
     return prisma.serviceOrder.update({
       where: { id: orderId },
-      data: { cardNumber: c.cardNumber ? String(c.cardNumber) : null, pinCode: c.pinCode ? String(c.pinCode) : null },
+      data: { cardNumber: c.cardNumber ? seal(String(c.cardNumber)) : null, pinCode: c.pinCode ? seal(String(c.pinCode)) : null },
     });
   } catch (err) {
     console.error('giftcard codes', err.message);
@@ -341,6 +381,7 @@ async function attachCodes(orderId, transactionId) {
 
 // POST /services/giftcards { productId, unitPrice, pin }
 servicesRouter.post('/giftcards', requireVerified, async (req, res) => {
+  if (!(await serviceSettings({ fresh: true })).enabled) return res.status(503).json(PAUSED);
   const unitPrice = Number(req.body.unitPrice);
   if (!Number.isFinite(unitPrice) || unitPrice <= 0) return res.status(400).json({ error: 'Valè a pa valab.' });
   const pinError = await checkPin(req.user.id, req.body.pin);
@@ -382,6 +423,7 @@ servicesRouter.post('/giftcards', requireVerified, async (req, res) => {
     consume(quote.costUsd);
   } catch (err) {
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
+    if (err.message === 'DAILY_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id));
     console.error('service debit', err.message);
     return res.status(500).json({ error: 'Operasyon an pa pase. Eseye ankò.' }); // Express 4 pa trape erè async — pa kite demann lan kwoke
   }
@@ -445,15 +487,40 @@ adminServicesRouter.get('/services/balance', requireAdmin, async (req, res) => {
   }
 });
 
+// Lis kòmand yo — SAN kòd kat kado yo (se kliyan an sèlman ki wè yo).
 adminServicesRouter.get('/services/orders', requireAdmin, async (req, res) => {
-  const where = req.query.status ? { status: String(req.query.status) } : {};
-  const orders = await prisma.serviceOrder.findMany({
-    where,
-    orderBy: { createdAt: 'desc' },
-    take: 200,
-    include: { user: { select: { fullName: true, phone: true, clientId: true } } },
+  const where = {};
+  if (req.query.status) where.status = String(req.query.status);
+  if (req.query.kind) where.kind = String(req.query.kind);
+  const q = String(req.query.q || '').trim();
+  if (q) where.OR = [{ id: q }, { recipientPhone: { contains: q.replace(/\D/g, '') || q } }, { productName: { contains: q, mode: 'insensitive' } }, { user: { OR: [{ fullName: { contains: q, mode: 'insensitive' } }, { clientId: { contains: q, mode: 'insensitive' } }, { phone: { contains: q } }] } }];
+  const since = new Date(Date.now() - DAY);
+  const [orders, day, processing] = await Promise.all([
+    prisma.serviceOrder.findMany({ where, orderBy: { createdAt: 'desc' }, take: 200, include: { user: { select: { fullName: true, phone: true, clientId: true } } } }),
+    prisma.serviceOrder.findMany({ where: { status: 'success', createdAt: { gte: since } }, select: { totalHtg: true, costUsd: true, fxRate: true } }),
+    prisma.serviceOrder.count({ where: { status: 'processing' } }),
+  ]);
+  const salesHtg = day.reduce((a, o) => a + o.totalHtg, 0);
+  const costHtg = day.reduce((a, o) => a + (o.costUsd || 0) * (o.fxRate || 0), 0);
+  res.json({
+    orders: orders.map(({ cardNumber, pinCode, ...o }) => ({ ...o, hasCode: Boolean(cardNumber || pinCode) })),
+    stats: { count24h: day.length, salesHtg24h: salesHtg, marginHtg24h: Math.round(salesHtg - costHtg), processing },
   });
-  res.json({ orders });
+});
+
+adminServicesRouter.get('/services/settings', requireAdmin, async (req, res) => {
+  res.json({ settings: await serviceSettings({ fresh: true }) });
+});
+adminServicesRouter.put('/services/settings', requireAdmin, async (req, res) => {
+  const data = {};
+  if (typeof req.body?.enabled === 'boolean') data.enabled = req.body.enabled;
+  if (req.body?.dailyLimitHtg != null) {
+    const n = Math.round(Number(req.body.dailyLimitHtg));
+    if (!Number.isFinite(n) || n < 0 || n > 10_000_000) return res.status(400).json({ error: 'Limit la pa valab.' });
+    data.dailyLimitHtg = n;
+  }
+  await prisma.serviceSetting.upsert({ where: { id: 'main' }, create: { id: 'main', ...data, updatedBy: req.user.id }, update: { ...data, updatedBy: req.user.id } });
+  res.json({ settings: await serviceSettings({ fresh: true }) });
 });
 
 // Verifye yon kòmand "processing" kote Reloadly: konfime l oswa ranbouse l.
@@ -483,7 +550,7 @@ adminServicesRouter.post('/services/orders/:id/check', requireAdmin, async (req,
       let updated = await prisma.serviceOrder.update({ where: { id: o.id }, data: { status: 'success', providerTxId: txId, completedAt: new Date() } });
       if (o.kind === 'giftcard') updated = (await attachCodes(o.id, txId)) || updated;
       await notifyUser(o.userId, { title: 'Kòmand ou reyisi', body: `${o.productName} — fini.`, type: 'service' });
-      return res.json({ order: updated, message: 'Konfime: siksè.' });
+      return res.json({ order: { ...updated, cardNumber: undefined, pinCode: undefined }, message: 'Konfime: siksè.' });
     }
     if (!txId || status === 'FAILED' || status === 'REFUNDED') {
       if (!txId && !req.body?.forceRefund) {
