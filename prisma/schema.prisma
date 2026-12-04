@@ -706,4 +706,21 @@ model ServiceSetting {
   fundingPct    Float    @default(2) // kou pou rechaje kont Reloadly la (frè kat/bank + chanj), an %
   updatedAt     DateTime @updatedAt
   updatedBy     String?
+// Repons tou pare pou chat la (ajan an tape "/" pou chwazi youn)
+model ChatMacro {
+  id        String   @id @default(cuid())
+  title     String
+  body      String
+  createdBy String?
+  createdAt DateTime @default(now())
+}
+
+// Paramèt chat la (yon sèl liy, id = "main"): mòd an liy, orè travay
+model ChatSetting {
+  id        String   @id @default("main")
+  mode      String   @default("auto") // auto (dapre orè a) | online | offline
+  days      String   @default("1,2,3,4,5,6") // 0 = dimanch … 6 = samdi
+  startTime String   @default("08:00")
+  endTime   String   @default("18:00")
+  updatedAt DateTime @updatedAt
 }
