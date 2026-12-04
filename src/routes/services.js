@@ -70,6 +70,27 @@ export const adminServicesRouter = Router();
 
 servicesRouter.use(requireAuth);
 
+// ---------- Aksè (mòd tès) ----------
+// Tank SERVICES_OPEN pa "true" sou Railway, se SÈLMAN admin, ajan ak kont
+// "betaAccess" ki ka wè / itilize Sèvis yo. Konsa, an mòd tès (sandbox),
+// okenn vrè kliyan pa ka peye pou yon fo kat oswa yon fo rechaj.
+const servicesOpen = () => String(process.env.SERVICES_OPEN || '').toLowerCase() === 'true';
+async function canUseServices(userId, role) {
+  if (servicesOpen()) return true;
+  if (role === 'admin' || role === 'agent') return true;
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, betaAccess: true } });
+  return u?.role === 'admin' || u?.role === 'agent' || !!u?.betaAccess;
+}
+servicesRouter.get('/access', async (req, res) => {
+  res.json({ allowed: await canUseServices(req.user.id, req.user.role), open: servicesOpen(), sandbox: isSandbox });
+});
+servicesRouter.use(async (req, res, next) => {
+  try {
+    if (await canUseServices(req.user.id, req.user.role)) return next();
+    return res.status(403).json({ error: 'Sèvis sa a poko disponib.', code: 'SERVICES_CLOSED' });
+  } catch { return res.status(500).json({ error: 'Erè. Eseye ankò.' }); }
+});
+
 // ---------- Itilitè ----------
 
 async function checkPin(userId, pin) {
