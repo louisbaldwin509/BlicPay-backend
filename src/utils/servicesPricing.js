@@ -5,12 +5,19 @@
 // monte otomatikman — BLICPay pa janm vann anba pri li achte.
 const MIN_MARGIN_HTG = () => Number(process.env.SERVICES_MIN_MARGIN_HTG ?? 5);
 
+// Kou pou mete lajan sou kont Reloadly la (frè kat bank la + diferans chanj), an %.
+// Li ajoute sou kou chak vant pou BLICPay pa janm vann anba sa li vrèman peye.
+// Chanje l nan panèl admin lan (Rechaj & kat kado).
+let FUNDING_PCT = 2;
+export const setFundingPct = (v) => { if (Number.isFinite(Number(v)) && Number(v) >= 0) FUNDING_PCT = Number(v); };
+const withFunding = (htg) => htg * (1 + FUNDING_PCT / 100);
+
 // ---------- Rechaj ----------
 // Frè fiks pa operatè (varyab Railway pou chanje yo san deplwaye kòd).
 function airtimeBaseFee(operatorName = '') {
   const n = operatorName.toLowerCase();
   if (n.includes('digicel')) return Number(process.env.AIRTIME_FEE_DIGICEL_HTG ?? 30);
-  if (n.includes('natcom')) return Number(process.env.AIRTIME_FEE_NATCOM_HTG ?? 0);
+  if (n.includes('natcom')) return Number(process.env.AIRTIME_FEE_NATCOM_HTG ?? 15);
   return Number(process.env.AIRTIME_FEE_OTHER_HTG ?? 30);
 }
 
@@ -22,7 +29,7 @@ export function quoteAirtime({ operator, amountHtg, usdHtg }) {
   if (!fxRate) throw new Error('NO_FX');
   const discountPct = Number(operator.internationalDiscount ?? operator.commission ?? 0);
   const costUsd = (amountHtg / fxRate) * (1 - discountPct / 100);
-  const costHtg = costUsd * usdHtg;
+  const costHtg = withFunding(costUsd * usdHtg);
   const baseFee = airtimeBaseFee(operator.name);
   const minFee = Math.ceil(costHtg + MIN_MARGIN_HTG() - amountHtg);
   const feeHtg = Math.max(baseFee, minFee, 0);
@@ -84,7 +91,7 @@ function giftCardCostUsd(product, unitPrice) {
 
 export function quoteGiftCard({ product, rule, unitPrice, usdHtg }) {
   const faceHtg = unitPrice * usdHtg;
-  const costHtg = giftCardCostUsd(product, unitPrice) * usdHtg;
+  const costHtg = withFunding(giftCardCostUsd(product, unitPrice) * usdHtg);
   const ruleFee = Math.max(faceHtg * (rule.pct / 100), rule.minFee) + rule.fixedFee;
   const totalHtg = Math.ceil(Math.max(faceHtg + ruleFee, costHtg + MIN_MARGIN_HTG()));
   return {

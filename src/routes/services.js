@@ -26,6 +26,7 @@ import {
   ruleForProduct,
   giftCardDenominations,
   isValidDenomination,
+  setFundingPct,
 } from '../utils/servicesPricing.js';
 
 // Sèvis BLICPay: rechaj telefòn (Digicel/Natcom) + kat kado (Amazon, eBay, Netflix).
@@ -40,7 +41,8 @@ let settingsCache = { at: 0, v: null };
 async function serviceSettings({ fresh = false } = {}) {
   if (!fresh && settingsCache.v && Date.now() - settingsCache.at < 30_000) return settingsCache.v;
   const row = await prisma.serviceSetting.findUnique({ where: { id: 'main' } }).catch(() => null);
-  const v = { enabled: row?.enabled ?? true, dailyLimitHtg: row?.dailyLimitHtg ?? Number(process.env.SERVICES_DAILY_LIMIT_HTG || 25000) };
+  const v = { enabled: row?.enabled ?? true, dailyLimitHtg: row?.dailyLimitHtg ?? Number(process.env.SERVICES_DAILY_LIMIT_HTG || 25000), fundingPct: row?.fundingPct ?? 2 };
+  setFundingPct(v.fundingPct);
   settingsCache = { at: Date.now(), v };
   return v;
 }
@@ -518,6 +520,11 @@ adminServicesRouter.put('/services/settings', requireAdmin, async (req, res) => 
     const n = Math.round(Number(req.body.dailyLimitHtg));
     if (!Number.isFinite(n) || n < 0 || n > 10_000_000) return res.status(400).json({ error: 'Limit la pa valab.' });
     data.dailyLimitHtg = n;
+  }
+  if (req.body?.fundingPct != null) {
+    const f = Number(req.body.fundingPct);
+    if (!Number.isFinite(f) || f < 0 || f > 20) return res.status(400).json({ error: 'Pousantaj la dwe ant 0 ak 20.' });
+    data.fundingPct = Math.round(f * 100) / 100;
   }
   await prisma.serviceSetting.upsert({ where: { id: 'main' }, create: { id: 'main', ...data, updatedBy: req.user.id }, update: { ...data, updatedBy: req.user.id } });
   res.json({ settings: await serviceSettings({ fresh: true }) });
