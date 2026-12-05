@@ -37,6 +37,7 @@ import {
 import { spendableUsd, canCover, consume, alertLow } from '../utils/reloadlyFloat.js';
 
 import { seal, open as unseal } from '../utils/secretBox.js';
+import { requirePin } from '../utils/pinGuard.js';
 
 // ---------- Paramèt (pause + limit pa jou) ----------
 let settingsCache = { at: 0, v: null };
@@ -95,13 +96,6 @@ servicesRouter.use(async (req, res, next) => {
 
 // ---------- Itilitè ----------
 
-async function checkPin(userId, pin) {
-  if (!pin || !/^\d{4}$/.test(String(pin))) return 'Kòd PIN 4 chif la obligatwa.';
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { pinHash: true } });
-  if (!user?.pinHash) return 'Ou dwe kreye yon kòd PIN anvan.';
-  if (!(await bcrypt.compare(String(pin), user.pinHash))) return 'Kòd PIN la pa kòrèk.';
-  return null;
-}
 
 // Retire lajan an + kreye kòmand lan nan yon sèl operasyon atomik.
 async function debitAndCreateOrder(userId, data) {
@@ -267,8 +261,7 @@ servicesRouter.post('/airtime', requireVerified, async (req, res) => {
   const amountHtg = Math.round(Number(req.body.amountHtg));
   if (!phone) return res.status(400).json({ error: 'Antre yon nimewo Ayiti 8 chif.' });
   if (!Number.isFinite(amountHtg) || amountHtg <= 0) return res.status(400).json({ error: 'Montan an pa valab.' });
-  const pinError = await checkPin(req.user.id, req.body.pin);
-  if (pinError) return res.status(401).json({ error: pinError });
+  if (!(await requirePin(req, res, req.body.pin))) return;
 
   let op;
   let quote;
@@ -453,8 +446,7 @@ servicesRouter.post('/giftcards', requireVerified, async (req, res) => {
   if (!(await serviceSettings({ fresh: true })).enabled) return res.status(503).json(PAUSED);
   const unitPrice = Number(req.body.unitPrice);
   if (!Number.isFinite(unitPrice) || unitPrice <= 0) return res.status(400).json({ error: 'Valè a pa valab.' });
-  const pinError = await checkPin(req.user.id, req.body.pin);
-  if (pinError) return res.status(401).json({ error: pinError });
+  if (!(await requirePin(req, res, req.body.pin))) return;
 
   let p;
   let rule;

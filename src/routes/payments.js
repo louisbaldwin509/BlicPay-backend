@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { requirePin } from '../utils/pinGuard.js';
+import { isSafeWebhookUrl } from '../utils/safeUrl.js';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireMerchantSecretKey } from '../middleware/auth.js';
 
@@ -75,23 +77,36 @@ paymentsRouter.post('/:id/pay', requireAuth, async (req, res) => {
     return res.status(409).json({ error: 'Peman sa a deja trete.' });
   }
 
-  const payer = await prisma.user.findUnique({ where: { id: req.user.id } });
-  if (payer.balance < payment.amount) {
-    return res.status(400).json({ error: 'Ou pa gen ase lajan pou peman sa a.' });
-  }
+  // PIN lan verifye pa sèvè a.
+  if (!(await requirePin(req, res, req.body?.pin))) return;
 
-  const [, , updatedPayment] = await prisma.$transaction([
-    prisma.user.update({ where: { id: payer.id }, data: { balance: { decrement: payment.amount } } }),
-    prisma.merchant.update({ where: { id: payment.merchantId }, data: { balance: { increment: payment.amount } } }),
-    prisma.paymentRequest.update({
-      where: { id: payment.id },
-      data: { status: 'paid', paidAt: new Date(), payerUserId: payer.id },
-    }),
-  ]);
+  // Tout operasyon an atomik: peman an pa ka peye de fwa (de demann an menm
+  // tan), e balans kliyan an pa ka desann anba 0.
+  let updatedPayment;
+  try {
+    updatedPayment = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.paymentRequest.updateMany({
+        where: { id: payment.id, status: 'pending' },
+        data: { status: 'paid', paidAt: new Date(), payerUserId: req.user.id },
+      });
+      if (claimed.count !== 1) throw Object.assign(new Error('Peman sa a deja trete.'), { http: 409 });
+      const debited = await tx.user.updateMany({
+        where: { id: req.user.id, balance: { gte: payment.amount } },
+        data: { balance: { decrement: payment.amount } },
+      });
+      if (debited.count !== 1) throw Object.assign(new Error('Ou pa gen ase lajan pou peman sa a.'), { http: 400 });
+      await tx.merchant.update({ where: { id: payment.merchantId }, data: { balance: { increment: payment.amount } } });
+      return tx.paymentRequest.findUnique({ where: { id: payment.id } });
+    });
+  } catch (err) {
+    if (err.http) return res.status(err.http).json({ error: err.message });
+    console.error('payment pay', err.message);
+    return res.status(500).json({ error: 'Peman an pa t pase — eseye ankò.' });
+  }
 
   // Best-effort webhook — a slow or dead merchant endpoint should never
   // block the payment itself, so this never throws back to the client.
-  if (payment.merchant.webhookUrl) {
+  if (payment.merchant.webhookUrl && isSafeWebhookUrl(payment.merchant.webhookUrl)) {
     fetch(payment.merchant.webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -10,6 +10,8 @@ import { consumeCode, hashDevice, isStaff, isTrustedDevice, issueCode, maskEmail
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import { sendWelcome } from '../utils/email.js';
+import { newTotpSecret, otpauthUrl, verifyTotp } from '../utils/totp.js';
+import { seal, open as unseal } from '../utils/secretBox.js';
 
 // Kòd imèl: pi lajè pase koneksyon an (moun ka fè erè lè l ap tape), men limite.
 const codeLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'Twòp tantativ — tann kèk minit epi eseye ankò.' } });
@@ -33,9 +35,13 @@ async function finishLogin(user, res) {
 
 export const authRouter = Router();
 
+// Dire sesyon: kliyan 7 jou (Face ID / anprent rekonekte yo vit), ekip
+// BLICPay (admin/ajan) 12 èdtan. `tv` = tokenVersion: lè li chanje (nouvo
+// modpas, nouvo PIN, "dekonekte tout aparèy"), tout ansyen token yo tonbe.
 export function signToken(user) {
-  return jwt.sign({ sub: user.id, role: user.role }, process.env.JWT_SECRET, {
-    expiresIn: '30d',
+  const staff = user.role === 'admin' || user.role === 'agent';
+  return jwt.sign({ sub: user.id, role: user.role, tv: user.tokenVersion ?? 0 }, process.env.JWT_SECRET, {
+    expiresIn: staff ? '12h' : '7d',
   });
 }
 
@@ -128,6 +134,16 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
     return res.status(403).json({ error: PRIVATE_BETA_MESSAGE, code: 'PRIVATE_BETA' });
   }
 
+  // Ekip BLICPay ak doub verifikasyon aktive → kòd aplikasyon otantifikasyon an obligatwa.
+  if (isStaff(user) && user.totpEnabledAt) {
+    if (!req.body.totp) return res.json({ totpRequired: true });
+    const step = verifyTotp(unseal(user.totpSecret), req.body.totp);
+    if (step === null || (user.totpLastStep != null && step <= user.totpLastStep)) {
+      return res.status(401).json({ error: 'Kòd aplikasyon otantifikasyon an pa kòrèk.', code: 'TOTP_WRONG', totpRequired: true });
+    }
+    await prisma.user.update({ where: { id: user.id }, data: { totpLastStep: step } });
+  }
+
   // Nouvo aparèy → kòd pa imèl anvan nou bay aksè.
   if (otpApplies(user) && (isStaff(user) || !(await isTrustedDevice(user.id, deviceId)))) {
     try {
@@ -186,7 +202,7 @@ authRouter.post('/password/reset', codeLimiter, async (req, res) => {
   const passwordHash = await bcrypt.hash(String(newPassword), 10);
   // Nouvo modpas → tout aparèy dwe konfime ankò.
   await prisma.$transaction([
-    prisma.user.update({ where: { id: r.user.id }, data: { passwordHash } }),
+    prisma.user.update({ where: { id: r.user.id }, data: { passwordHash, tokenVersion: { increment: 1 }, passwordChangedAt: new Date() } }),
     prisma.trustedDevice.deleteMany({ where: { userId: r.user.id } }),
     prisma.biometricKey.deleteMany({ where: { userId: r.user.id } }),
   ]);
@@ -219,10 +235,19 @@ authRouter.post('/change-password', loginLimiter, requireAuth, async (req, res) 
   }
 
   const passwordHash = await bcrypt.hash(newPassword, 10);
-  await prisma.user.update({ where: { id: user.id }, data: { passwordHash } });
-  // Nouvo modpas → koneksyon biyometrik sou LÒT aparèy yo anile (aparèy sa a ka reaktive l).
+  // Nouvo modpas → tout LÒT sesyon yo fèmen (tokenVersion), aparèy sa a resevwa yon nouvo token.
+  const updated = await prisma.user.update({ where: { id: user.id }, data: { passwordHash, tokenVersion: { increment: 1 }, passwordChangedAt: new Date() } });
+  // Koneksyon biyometrik sou LÒT aparèy yo anile tou (aparèy sa a ka reaktive l).
   await prisma.biometricKey.deleteMany({ where: { userId: user.id, NOT: { deviceHash: hashDevice(req.body?.deviceId || '-') } } }).catch(() => {});
-  res.json({ ok: true });
+  res.json({ ok: true, token: signToken(updated) });
+});
+
+// Dekonekte TOUT aparèy (pa egzanp telefòn pèdi oswa vòlè). Aparèy sa a
+// resevwa yon nouvo token pou l rete konekte.
+authRouter.post('/logout-all', requireAuth, async (req, res) => {
+  const updated = await prisma.user.update({ where: { id: req.user.id }, data: { tokenVersion: { increment: 1 } } });
+  await prisma.biometricKey.deleteMany({ where: { userId: req.user.id, NOT: { deviceHash: hashDevice(req.body?.deviceId || '-') } } }).catch(() => {});
+  res.json({ ok: true, token: signToken(updated) });
 });
 
 // ---------------------------------------------------------------------------
@@ -276,8 +301,44 @@ authRouter.post('/biometric/disable', requireAuth, async (req, res) => {
 // SEKIRITE KONT — imèl (pou kòd koneksyon yo). Itil sitou pou admin/ajan yo.
 // ---------------------------------------------------------------------------
 authRouter.get('/me/security', requireAuth, async (req, res) => {
-  const u = await prisma.user.findUnique({ where: { id: req.user.id }, select: { email: true, emailVerifiedAt: true, role: true } });
-  res.json({ email: u?.email ?? null, emailVerified: !!u?.emailVerifiedAt, otpActive: otpApplies(u), everyLogin: isStaff(u) });
+  const u = await prisma.user.findUnique({ where: { id: req.user.id }, select: { email: true, emailVerifiedAt: true, role: true, totpEnabledAt: true } });
+  res.json({ email: u?.email ?? null, emailVerified: !!u?.emailVerifiedAt, otpActive: otpApplies(u), everyLogin: isStaff(u), totpEnabled: !!u?.totpEnabledAt });
+});
+
+// ---------------------------------------------------------------------------
+// DOUB VERIFIKASYON (aplikasyon otantifikasyon) — ekip BLICPay (admin/ajan).
+// ---------------------------------------------------------------------------
+// 1) Kòmanse: modpas obligatwa → sekrè + lyen otpauth (pou QR kòd la).
+authRouter.post('/totp/setup', loginLimiter, requireAuth, async (req, res) => {
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  if (!user || !isStaff(user)) return res.status(403).json({ error: 'Aksè refize — sa se pou admin oswa ajan sèlman.' });
+  if (!(await bcrypt.compare(String(req.body?.password || ''), user.passwordHash))) return res.status(400).json({ error: 'Modpas aktyèl la pa kòrèk.' });
+  const secret = newTotpSecret();
+  await prisma.user.update({ where: { id: user.id }, data: { totpPendingSecret: seal(secret) } });
+  res.json({ secret, otpauth: otpauthUrl(secret, user.email || user.phone) });
+});
+
+// 2) Konfime ak premye kòd 6 chif la → doub verifikasyon aktive.
+authRouter.post('/totp/enable', loginLimiter, requireAuth, async (req, res) => {
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  const secret = user?.totpPendingSecret ? unseal(user.totpPendingSecret) : null;
+  const step = secret ? verifyTotp(secret, req.body?.code) : null;
+  if (step === null) return res.status(400).json({ error: 'Kòd aplikasyon otantifikasyon an pa kòrèk.' });
+  const updated = await prisma.user.update({
+    where: { id: user.id },
+    data: { totpSecret: seal(secret), totpPendingSecret: null, totpEnabledAt: new Date(), totpLastStep: step, tokenVersion: { increment: 1 } },
+  });
+  res.json({ ok: true, token: signToken(updated) });
+});
+
+// 3) Dezaktive: modpas + kòd aktyèl la.
+authRouter.post('/totp/disable', loginLimiter, requireAuth, async (req, res) => {
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  if (!user?.totpEnabledAt) return res.json({ ok: true });
+  if (!(await bcrypt.compare(String(req.body?.password || ''), user.passwordHash))) return res.status(400).json({ error: 'Modpas aktyèl la pa kòrèk.' });
+  if (verifyTotp(unseal(user.totpSecret), req.body?.code) === null) return res.status(400).json({ error: 'Kòd aplikasyon otantifikasyon an pa kòrèk.' });
+  await prisma.user.update({ where: { id: user.id }, data: { totpSecret: null, totpPendingSecret: null, totpEnabledAt: null, totpLastStep: null } });
+  res.json({ ok: true });
 });
 
 authRouter.post('/me/email', codeLimiter, requireAuth, async (req, res) => {

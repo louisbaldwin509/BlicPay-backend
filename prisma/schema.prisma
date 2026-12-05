@@ -21,6 +21,15 @@ model User {
   blocked      Boolean   @default(false)
   creditBanned Boolean   @default(false) // eskli pou tout tan nan Sòl AK Prè sèlman (apre gwo pwoblèm peman) — lòt sèvis yo (depo, retrè, transfè, BLIC Depo) rete aksesib
   pinHash      String?   // kòd PIN 4 chif la (hache, tankou modpas la) — konfime retrè + reverouye app la rapid
+  pinFailedCount Int      @default(0) // erè PIN youn dèyè lòt (remèt a 0 lè PIN lan bon)
+  pinLockCount   Int      @default(0) // konbyen fwa PIN lan bloke (dire blokaj la ogmante)
+  pinLockedUntil DateTime? // PIN bloke jiska dat sa a
+  tokenVersion   Int      @default(0) // ogmante l → tout sesyon ki louvri yo sispann mache
+  totpSecret        String?   // sekrè aplikasyon otantifikasyon (chifre) — ekip BLICPay sèlman
+  totpPendingSecret String?   // sekrè k ap tann konfimasyon pandan aktivasyon
+  totpEnabledAt     DateTime? // dat doub verifikasyon an aktive
+  totpLastStep      Int?      // dènye peryòd kòd ki itilize (yon kòd pa ka sèvi 2 fwa)
+  passwordChangedAt DateTime? // dènye chanjman/reyinisyalizasyon modpas (alèt vòl kont)
   employeeCode String?   @unique // kòd entèn otomatik pou AJAN sèlman, egzanp "AJT-738204"
   email        String?   @unique // kliyan + ajan (kontak/rekiperasyon kont)
   idNumber     String?   // nimewo pyès idantite ajan an (CIN)
@@ -531,7 +540,7 @@ model AuditLog {
 model MonitoringAlert {
   id         String    @id @default(cuid())
   key        String    @unique // idantifyan estab règ + operasyon yo (evite doub)
-  rule       String    // large_tx | velocity | rapid_cashout | structuring | unverified_inflow
+  rule       String    // large_tx | velocity | rapid_cashout | structuring | unverified_inflow | pin_locked | takeover_cashout
   severity   String    // high | medium | low
   userId     String?
   amount     Int?

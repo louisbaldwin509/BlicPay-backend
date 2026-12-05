@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import { requirePin } from '../utils/pinGuard.js';
+import { checkTakeoverCashout } from '../utils/securityAlerts.js';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireVerified } from '../middleware/auth.js';
 import { generateReference } from '../utils/reference.js';
@@ -85,21 +87,12 @@ withdrawalsRouter.post('/', requireAuth, requireVerified, async (req, res) => {
   if (isMobileWallet && (cleanNumber.replace(/\D/g, '').length < 8 || !cleanName)) {
     return res.status(400).json({ error: 'Antre nimewo a ak non ki sou kont lan.' });
   }
-  if (!pin || !/^\d{4}$/.test(pin)) {
-    return res.status(400).json({ error: 'Kòd PIN 4 chif la obligatwa.' });
-  }
+  if (!(await requirePin(req, res, pin))) return;
 
   const user = await prisma.user.findUnique({
     where: { id: req.user.id },
-    select: { pinHash: true, feeableBalance: true, solPayoutBalance: true, fullName: true, accountType: true, business: { select: { status: true } } },
+    select: { feeableBalance: true, solPayoutBalance: true, fullName: true, accountType: true, business: { select: { status: true } } },
   });
-  if (!user?.pinHash) {
-    return res.status(409).json({ error: 'Ou dwe kreye yon kòd PIN anvan ou ka fè yon retrè.' });
-  }
-  const pinValid = await bcrypt.compare(pin, user.pinHash);
-  if (!pinValid) {
-    return res.status(401).json({ error: 'Kòd PIN la pa kòrèk.' });
-  }
 
   // Pòsyon ki soti nan yon pòch Sòl pa konte nan plafon yo.
   const solExemptAmount = Math.min(numericAmount, user.solPayoutBalance);
@@ -171,6 +164,7 @@ withdrawalsRouter.post('/', requireAuth, requireVerified, async (req, res) => {
       });
     });
 
+    checkTakeoverCashout(req.user.id, numericAmount, 'withdrawal', withdrawal.reference || withdrawal.id).catch(() => {});
     res.status(201).json({ withdrawal });
 
     await notifyAdmins({

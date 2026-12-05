@@ -2,6 +2,7 @@ import { chatRouter, adminChatRouter } from './routes/chat.js';
 import { businessLeadsRouter, adminBusinessLeadsRouter } from './routes/businessLeads.js';
 import 'dotenv/config';
 import express from 'express';
+import helmet from 'helmet';
 import cors from 'cors';
 import { authRouter } from './routes/auth.js';
 import { walletRouter } from './routes/wallet.js';
@@ -34,7 +35,11 @@ import { complianceRouter } from './routes/compliance.js';
 import { servicesRouter, adminServicesRouter } from './routes/services.js';
 import { auditMiddleware, loginAuditMiddleware } from './utils/audit.js';
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1); // Railway mete app la dèyè yon pwoksi — san sa, express-rate-limit plante
+// Headers sekirite estanda (HSTS, nosniff, frame-deny, elatriye). Imaj/dokiman
+// yo ka chaje sou lòt domèn BLICPay yo (admin, sit la) → cross-origin.
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin: (process.env.CORS_ORIGIN || '').split(',') }));
 app.use(express.json({ limit: '10mb' })); // 10mb pou akomode foto dokiman KYC yo
 // Tradui erè + notifikasyon yo an Fransè/Anglè selon header X-BLIC-Lang (default Kreyòl).

@@ -1191,6 +1191,16 @@ adminRouter.patch('/users/:id/verify', requireAdmin, async (req, res) => {
 
 // Ajisteman manyèl balans — pou ka korije yon erè oswa kredite/debite san
 // yon depo. `amount` ka pozitif (kredite) oswa negatif (debite).
+// Yon manm ekip la pèdi telefòn li → yon admin retire doub verifikasyon li
+// (li dwe reaktive l nan pwochen koneksyon). Tout sesyon li yo fèmen tou.
+adminRouter.post('/users/:id/totp-reset', requireAdmin, async (req, res) => {
+  if (req.params.id === req.user.id) return res.status(400).json({ error: 'Ou pa ka fè sa pou pwòp kont ou.' });
+  const u = await prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  if (!u) return res.status(404).json({ error: 'Kont lan pa jwenn.' });
+  await prisma.user.update({ where: { id: u.id }, data: { totpSecret: null, totpPendingSecret: null, totpEnabledAt: null, totpLastStep: null, tokenVersion: { increment: 1 } } });
+  res.json({ ok: true });
+});
+
 adminRouter.post('/users/:id/adjust-balance', requireAdmin, async (req, res) => {
   const { amount, reason } = req.body;
   const numericAmount = Number(amount);

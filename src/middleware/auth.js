@@ -15,14 +15,20 @@ export async function requireAuth(req, res, next) {
   }
   let payload;
   try {
-    payload = jwt.verify(token, process.env.JWT_SECRET);
+    payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (payload.kind === 'merchant') throw new Error('wrong token kind');
   } catch {
     return res.status(401).json({ error: 'Sesyon an ekspire — konekte ankò.' });
   }
+  let account;
   try {
-    const account = await prisma.user.findUnique({ where: { id: payload.sub }, select: { blocked: true, deletedAt: true, role: true, betaAccess: true } });
+    account = await prisma.user.findUnique({ where: { id: payload.sub }, select: { blocked: true, deletedAt: true, role: true, betaAccess: true, tokenVersion: true } });
     if (!account || account.deletedAt) {
       return res.status(401).json({ error: 'Sesyon an ekspire — konekte ankò.' });
+    }
+    // Sesyon an te fèmen (nouvo modpas/PIN oswa "dekonekte tout aparèy").
+    if ((payload.tv ?? 0) !== (account.tokenVersion ?? 0)) {
+      return res.status(401).json({ error: 'Sesyon an fèmen pou sekirite — konekte ankò.', code: 'SESSION_REVOKED' });
     }
     if (account.blocked) {
       return res.status(401).json({ error: 'Kont sa a bloke. Kontakte sipò BLICPay.' });
@@ -33,7 +39,7 @@ export async function requireAuth(req, res, next) {
   } catch (err) {
     return next(err);
   }
-  req.user = { id: payload.sub, role: payload.role };
+  req.user = { id: payload.sub, role: account.role };
   next();
 }
 // Chain after requireAuth on any admin-only route (SIPÈ admin sèlman —
@@ -74,7 +80,7 @@ export function requireMerchantAuth(req, res, next) {
     return res.status(401).json({ error: 'Ou dwe konekte pou fè sa a.' });
   }
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     if (payload.kind !== 'merchant') throw new Error('wrong token kind');
     req.merchantId = payload.sub;
     next();

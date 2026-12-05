@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { requirePin } from '../utils/pinGuard.js';
+import { checkTakeoverCashout } from '../utils/securityAlerts.js';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireVerified } from '../middleware/auth.js';
 import { parseDateRange, RANGE_LIMIT } from './wallet.js';
@@ -24,7 +26,7 @@ transfersRouter.use(requireAuth);
 // ki soti anba men (double-klik, koneksyon lan) pase tou de an menm tan
 // epi mennen balans lan anba 0.
 transfersRouter.post('/', requireVerified, async (req, res) => {
-  const { clientId, amount } = req.body;
+  const { clientId, amount, pin } = req.body;
   const numericAmount = Math.round(Number(amount));
   if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
     return res.status(400).json({ error: 'Montan an pa valab.' });
@@ -32,6 +34,8 @@ transfersRouter.post('/', requireVerified, async (req, res) => {
   if (!clientId?.trim()) {
     return res.status(400).json({ error: 'ID kliyan destinatè a obligatwa.' });
   }
+  // PIN lan verifye pa SÈVÈ a (pa sèlman nan app la): yon sesyon vòlè pa ka voye lajan san PIN lan.
+  if (!(await requirePin(req, res, pin))) return;
   const recipient = await prisma.user.findUnique({ where: { clientId: clientId.trim() } });
   if (!recipient) return res.status(404).json({ error: 'Pa gen okenn kont BLICPay ak ID sa a.' });
   if (recipient.id === req.user.id) return res.status(400).json({ error: 'Ou pa ka voye lajan bay tèt ou.' });
@@ -56,6 +60,7 @@ transfersRouter.post('/', requireVerified, async (req, res) => {
       });
     });
 
+    checkTakeoverCashout(req.user.id, numericAmount, 'transfer', transfer.id).catch(() => {});
     res.status(201).json({ transfer });
   } catch (err) {
     if (err.message === 'INSUFFICIENT_BALANCE') {
