@@ -11,6 +11,7 @@ import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import { sendWelcome } from '../utils/email.js';
 import { newTotpSecret, otpauthUrl, verifyTotp } from '../utils/totp.js';
+import { socialEnabled, verifySocialToken } from '../utils/socialAuth.js';
 import { seal, open as unseal } from '../utils/secretBox.js';
 
 // Kòd imèl: pi lajè pase koneksyon an (moun ka fè erè lè l ap tape), men limite.
@@ -248,6 +249,106 @@ authRouter.post('/logout-all', requireAuth, async (req, res) => {
   const updated = await prisma.user.update({ where: { id: req.user.id }, data: { tokenVersion: { increment: 1 } } });
   await prisma.biometricKey.deleteMany({ where: { userId: req.user.id, NOT: { deviceHash: hashDevice(req.body?.deviceId || '-') } } }).catch(() => {});
   res.json({ ok: true, token: signToken(updated) });
+});
+
+// ---------------------------------------------------------------------------
+// KONEKTE / KREYE KONT AK GOOGLE OSWA APPLE
+// ---------------------------------------------------------------------------
+const SOCIAL_FIELD = { google: 'googleSub', apple: 'appleSub' };
+const SOCIAL_NAME = { google: 'Google', apple: 'Apple' };
+
+// Ki bouton pou app la montre (selon kle ki konfigire sou Railway).
+authRouter.get('/social/config', (req, res) => {
+  res.json({ google: socialEnabled('google'), apple: socialEnabled('apple') });
+});
+
+authRouter.post('/social', loginLimiter, async (req, res) => {
+  const { provider, idToken, nonce, deviceId, deviceLabel } = req.body || {};
+  if (!SOCIAL_FIELD[provider] || !socialEnabled(provider)) return res.status(400).json({ error: 'Metòd koneksyon sa a pa disponib.' });
+  let id;
+  try {
+    id = await verifySocialToken(provider, idToken, nonce);
+  } catch (err) {
+    console.warn('social verify', provider, err.message);
+    return res.status(401).json({ error: 'Koneksyon an pa t ka verifye — eseye ankò.' });
+  }
+  const field = SOCIAL_FIELD[provider];
+  let user = await prisma.user.findUnique({ where: { [field]: id.sub } });
+
+  // Premye fwa ak Google/Apple men kont lan deja egziste ak menm imèl la:
+  // nou konekte yo SÈLMAN si imèl la verifye toude bò yo (sinon yon moun ta
+  // ka pran kont yon lòt moun ak yon imèl li pa posede).
+  if (!user && id.email) {
+    const byEmail = await prisma.user.findUnique({ where: { email: id.email } });
+    if (byEmail) {
+      if (!id.emailVerified || !byEmail.emailVerifiedAt) {
+        return res.status(409).json({ code: 'SOCIAL_LINK_PASSWORD', error: 'Yon kont BLICPay deja egziste ak imèl sa a. Konekte ak modpas ou.' });
+      }
+      user = await prisma.user.update({ where: { id: byEmail.id }, data: { [field]: id.sub } });
+    }
+  }
+
+  if (user) {
+    if (user.blocked || user.deletedAt) return res.status(403).json({ error: 'Kont sa a bloke. Kontakte sipò BLICPay.' });
+    if (isStaff(user)) return res.status(403).json({ error: 'Kont ekip BLICPay yo dwe konekte ak modpas + kòd imèl.' });
+    if (!hasAppAccess(user)) return res.status(403).json({ error: PRIVATE_BETA_MESSAGE, code: 'PRIVATE_BETA' });
+    await trustDevice(user.id, deviceId, deviceLabel).catch(() => {});
+    return finishLogin(user, res);
+  }
+
+  // Nouvo kliyan: li dwe ranpli rès enfòmasyon obligatwa yo (telefòn, adrès,
+  // pyès idantite…). Nou ba li yon "tikè" 30 minit ki pote idantite Google/Apple la.
+  if (!id.email || !id.emailVerified) {
+    return res.status(400).json({ error: `Kont ${SOCIAL_NAME[provider]} ou a pa pataje yon imèl verifye. Kreye kont lan ak imèl ou.` });
+  }
+  const ticket = jwt.sign({ kind: 'social_signup', provider, sub: id.sub, email: id.email }, process.env.JWT_SECRET, { expiresIn: '30m' });
+  res.json({
+    needsSignup: true,
+    ticket,
+    email: id.email,
+    firstName: id.givenName || req.body?.firstName || '',
+    lastName: id.familyName || req.body?.lastName || '',
+  });
+});
+
+// Fini kreye kont lan apre Google/Apple (menm enfòmasyon ak /register, imèl la soti nan tikè a).
+authRouter.post('/social/complete', loginLimiter, async (req, res) => {
+  let ticket;
+  try {
+    ticket = jwt.verify(String(req.body?.ticket || ''), process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (ticket.kind !== 'social_signup' || !SOCIAL_FIELD[ticket.provider]) throw new Error('kind');
+  } catch {
+    return res.status(400).json({ error: 'Tan an fini — rekòmanse ak Google oswa Apple.' });
+  }
+  const { phone, password } = req.body;
+  if (!phone?.trim() || !password || password.length < 6) {
+    return res.status(400).json({ error: 'Non, nimewo telefòn, ak yon modpas (6+ karaktè) obligatwa.' });
+  }
+  const profile = parseClientProfile({ ...req.body, email: ticket.email });
+  if (profile.error) return res.status(400).json({ error: profile.error });
+  const field = SOCIAL_FIELD[ticket.provider];
+  const [phoneTaken, emailTaken, subTaken] = await Promise.all([
+    prisma.user.findUnique({ where: { phone: phone.trim() } }),
+    prisma.user.findUnique({ where: { email: ticket.email } }),
+    prisma.user.findUnique({ where: { [field]: ticket.sub } }),
+  ]);
+  if (phoneTaken) return res.status(409).json({ error: 'Yon kont deja egziste ak nimewo sa a.' });
+  if (emailTaken || subTaken) return res.status(409).json({ error: 'Yon kont deja itilize imèl sa a.' });
+
+  const passwordHash = await bcrypt.hash(password, 10);
+  const clientId = await generateUniqueClientId();
+  const user = await prisma.user.create({
+    data: { clientId, phone: phone.trim(), passwordHash, ...profile.data, email: ticket.email, emailVerifiedAt: new Date(), [field]: ticket.sub, preferredLang: reqLang(req) },
+  });
+  if (!hasAppAccess(user)) {
+    sendWelcome('pending', user, reqLang(req));
+    return res.status(403).json({ error: PRIVATE_BETA_MESSAGE, code: 'PRIVATE_BETA' });
+  }
+  await trustDevice(user.id, req.body?.deviceId, req.body?.deviceLabel).catch(() => {});
+  if (await sendWelcome('welcome', user, reqLang(req))) {
+    await prisma.user.update({ where: { id: user.id }, data: { welcomeSentAt: new Date() } }).catch(() => {});
+  }
+  return finishLogin(user, res);
 });
 
 // ---------------------------------------------------------------------------

@@ -62,6 +62,8 @@ model User {
   pendingEmail    String?   // nouvo imèl k ap tann konfimasyon (chanjman imèl)
   preferredLang   String?   // ht | fr | en — lang imèl yo
   welcomeSentAt   DateTime? // imèl byenveni deja voye
+  googleSub       String?   @unique // koneksyon "Kontinye ak Google" (idantifyan Google la)
+  appleSub        String?   @unique // koneksyon "Kontinye ak Apple"
   betaAccess    Boolean   @default(false) // mod tès prive: admin bay aksè a (tèstè Google Play / Apple)
   accountType   String    @default("personal") // "personal" | "business"
   business      BusinessProfile?
