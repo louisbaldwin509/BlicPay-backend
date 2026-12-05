@@ -15,6 +15,7 @@ import {
   findTopupByCustomId,
   getAccountBalance,
   listGiftCardProducts,
+  searchGiftCardProducts,
   getGiftCardProduct,
   orderGiftCard,
   getGiftCardCodes,
@@ -24,6 +25,7 @@ import {
   quoteAirtime,
   quoteGiftCard,
   ruleForProduct,
+  GIFT_CARD_RULES,
   giftCardDenominations,
   isValidDenomination,
   setFundingPct,
@@ -356,6 +358,20 @@ async function allowedProducts() {
   const items = (Array.isArray(list) ? list : list.content || [])
     .map((p) => ({ p, rule: ruleForProduct(p) }))
     .filter((x) => x.rule);
+  // Si yon mak (eg. eBay) pa t nan lis peyi a, chèche l pa non.
+  for (const rule of GIFT_CARD_RULES) {
+    if (items.some((x) => x.rule.key === rule.key)) continue;
+    try {
+      const found = await searchGiftCardProducts(rule.search);
+      for (const p of Array.isArray(found) ? found : found.content || []) {
+        if (ruleForProduct(p)?.key === rule.key && !items.some((x) => x.p.productId === p.productId)) items.push({ p, rule });
+      }
+    } catch (e) {
+      console.error('giftcards search', rule.search, e.message);
+    }
+  }
+  const missing = GIFT_CARD_RULES.filter((r) => !items.some((x) => x.rule.key === r.key)).map((r) => r.key);
+  if (missing.length) console.warn('giftcards: pa jwenn nan katalòg Reloadly:', missing.join(', '));
   productsCache = { at: Date.now(), items };
   return items;
 }
@@ -541,6 +557,19 @@ adminServicesRouter.get('/services/balance', requireAdmin, async (req, res) => {
 });
 
 // Lis kòmand yo — SAN kòd kat kado yo (se kliyan an sèlman ki wè yo).
+// Dyagnostik: ki kat kado Reloadly genyen (US) ak kiyès nou kenbe.
+adminServicesRouter.get('/services/giftcard-catalog', requireAdmin, async (req, res) => {
+  try {
+    const list = await listGiftCardProducts('US');
+    const all = (Array.isArray(list) ? list : list.content || []).map((p) => ({ id: p.productId, name: p.productName, brand: p.brand?.brandName || null, currency: p.recipientCurrencyCode, kept: ruleForProduct(p)?.key || null }));
+    productsCache = { at: 0, items: [] };
+    const kept = await allowedProducts();
+    res.json({ sandbox: isSandbox, total: all.length, kept: kept.map(({ p, rule }) => ({ id: p.productId, name: p.productName, rule: rule.key })), all });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 adminServicesRouter.get('/services/orders', requireAdmin, async (req, res) => {
   const where = {};
   if (req.query.status) where.status = String(req.query.status);

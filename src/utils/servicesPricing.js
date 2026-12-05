@@ -50,6 +50,7 @@ export function quoteAirtime({ operator, amountHtg, usdHtg }) {
 export const GIFT_CARD_RULES = [
   {
     key: 'amazon_us',
+    search: 'amazon',
     match: /amazon/i,
     pct: 6,
     minFee: 100,
@@ -58,6 +59,7 @@ export const GIFT_CARD_RULES = [
   },
   {
     key: 'ebay_us',
+    search: 'ebay',
     match: /ebay/i,
     pct: 6,
     minFee: 0,
@@ -66,6 +68,7 @@ export const GIFT_CARD_RULES = [
   },
   {
     key: 'netflix_usd',
+    search: 'netflix',
     match: /netflix/i,
     pct: 10,
     minFee: 100,

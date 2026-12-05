@@ -131,6 +131,10 @@ export const getAccountBalance = () => call('topups', '/accounts/balance');
 export const listGiftCardProducts = (countryCode = 'US') =>
   call('giftcards', `/countries/${countryCode}/products`);
 
+// Rechèch pa non (paj) — sèvi kòm sekou si yon mak pa parèt nan lis peyi a.
+export const searchGiftCardProducts = (productName, countryCode = 'US') =>
+  call('giftcards', `/products?size=50&page=1&productName=${encodeURIComponent(productName)}&countryCode=${countryCode}`);
+
 export const getGiftCardProduct = (productId) => call('giftcards', `/products/${productId}`);
 
 export const orderGiftCard = ({ productId, unitPrice, customIdentifier }) =>
