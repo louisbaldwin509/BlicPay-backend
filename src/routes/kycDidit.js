@@ -45,7 +45,8 @@ kycDiditRouter.post('/start', requireAuth, diditStartLimiter, async (req, res) =
       },
     });
 
-    res.status(201).json({ url: data.url, sessionId: data.session_id });
+    // sessionToken: pou SDK natif Didit la nan app mobil la (kamera dirèkteman nan app la).
+    res.status(201).json({ url: data.url, sessionId: data.session_id, sessionToken: data.session_token });
   } catch (err) {
     console.error('Didit start error:', err);
     res.status(500).json({ error: 'Yon bagay pa mache — eseye ankò pita.' });
