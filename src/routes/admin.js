@@ -10,6 +10,7 @@ import { prisma } from '../utils/db.js';
 import { requireAuth, requireAdmin, requireAdminOrAgent } from '../middleware/auth.js';
 import { memberPayoutDate, getPeriodDates, formatHtDate } from '../utils/solDates.js';
 import { notifyUser } from '../utils/notify.js';
+import { staffCreditGate } from '../utils/staffControls.js';
 import { expireStaleMoncashDeposits } from './moncashDeposits.js';
 
 export const adminRouter = Router();
@@ -587,6 +588,8 @@ adminRouter.post('/deposits/:id/confirm', requireAdminOrAgent, async (req, res) 
   }
   const branchError = await checkAgentBranchAccess(req, deposit);
   if (branchError) return res.status(403).json({ error: branchError });
+  const gate = await staffCreditGate(req, { delegate: prisma.deposit, row: deposit, label: 'Depo' });
+  if (gate) return res.status(gate.status).json(gate.body);
 
   let updatedUser;
   try {
@@ -1403,6 +1406,9 @@ adminRouter.post('/withdrawals/:id/reject', requireAdminOrAgent, async (req, res
   if (withdrawal.status !== 'pending') return res.status(409).json({ error: 'Retrè sa a deja trete.' });
   const branchError = await checkAgentBranchAccess(req, withdrawal);
   if (branchError) return res.status(403).json({ error: branchError });
+
+  const gate = await staffCreditGate(req, { delegate: prisma.withdrawal, row: withdrawal, label: 'Ranbousman retrè' });
+  if (gate) return res.status(gate.status).json(gate.body);
 
   // Refize yon retrè remèt lajan an nan balans kliyan an, paske li te deja
   // retire lè demand la te fèt.

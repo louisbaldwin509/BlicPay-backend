@@ -11,6 +11,18 @@
 // "Prèv adrès"), li tradui tou.
 
 const ENTRIES = [
+  // ---------- Sekirite operasyon (doub-voye, validasyon ekip) ----------
+  ['Operasyon sa a deja ap trete — tann yon ti moman.', 'Cette opération est déjà en cours — patientez un instant.', 'This operation is already being processed — please wait a moment.'],
+  ['Yon lòt retrè ap trete — tann yon ti moman.', 'Un autre retrait est en cours — patientez un instant.', 'Another withdrawal is being processed — please wait a moment.'],
+  ['Peryòd sa a deja ap trete — tann yon ti moman.', 'Cette période est déjà en cours de traitement — patientez.', 'This period is already being processed — please wait.'],
+  ['Idempotency-Key deja itilize pou yon lòt operasyon.', 'Clé d’opération déjà utilisée pour une autre opération.', 'Idempotency key already used for another operation.'],
+  ['Idempotency-Key pa valab.', 'Clé d’opération invalide.', 'Invalid idempotency key.'],
+  ['Eseye ankò.', 'Réessayez.', 'Please try again.'],
+  ['Chwazi yon lòt pòch.', 'Choisissez une autre poche.', 'Choose another pocket.'],
+  ['Pa gen ase lajan nan pòch sa a.', 'Solde insuffisant dans cette poche.', 'Not enough money in this pocket.'],
+  ['Operasyon sa a deja gen 1ye validasyon — se yon admin ki dwe fini l.', 'Cette opération a déjà une 1re validation — un administrateur doit la finaliser.', 'This operation already has a first approval — an admin must finalize it.'],
+  ['Operasyon sa a deja trete.', 'Cette opération a déjà été traitée.', 'This operation was already processed.'],
+  ['Ou rive nan plafon {0} HTG pou 24 è. Se yon admin ki dwe trete operasyon sa a.', 'Vous avez atteint le plafond de {0} HTG sur 24 h. Un administrateur doit traiter cette opération.', 'You reached the {0} HTG 24-hour limit. An admin must handle this operation.'],
   // ---------- Koneksyon / kont ----------
   ['Ou dwe konekte pou fè sa a.', 'Vous devez être connecté pour faire cela.', 'You must be signed in to do this.'],
   ['Sesyon an ekspire — konekte ankò.', 'Session expirée — reconnectez-vous.', 'Session expired — please sign in again.'],

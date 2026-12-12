@@ -104,6 +104,8 @@ model Deposit {
   createdAt     DateTime  @default(now())
   confirmedAt   DateTime?
   confirmedBy   String?
+  firstApprovedBy String? // ajan ki fè 1ye validasyon (gwo montan) — yon admin dwe fini l
+  firstApprovedAt DateTime?
   user          User      @relation(fields: [userId], references: [id])
 }
 
@@ -276,6 +278,8 @@ model Withdrawal {
   createdAt   DateTime  @default(now())
   confirmedAt DateTime?
   confirmedBy String?
+  firstApprovedBy String? // ajan ki fè 1ye validasyon (gwo montan) — yon admin dwe fini l
+  firstApprovedAt DateTime?
   proofImage    String?   // kapti/resi admin/ajan an telechaje kòm prèv li voye lajan an, kòm base64
   proofMimeType String?
   user        User      @relation(fields: [userId], references: [id])
