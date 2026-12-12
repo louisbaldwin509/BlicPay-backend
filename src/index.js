@@ -13,8 +13,6 @@ import { moncashRouter } from './routes/moncashDeposits.js';
 import { natcashManualRouter } from './routes/natcashManualDeposit.js';
 import { branchesRouter } from './routes/branches.js';
 import { withdrawalsRouter } from './routes/withdrawals.js';
-import { goalsRouter } from './routes/goals.js';
-import { loansRouter } from './routes/loans.js';
 import { transfersRouter } from './routes/transfers.js';
 import { kycRouter } from './routes/kyc.js';
 import { kycDiditRouter } from './routes/kycDidit.js';
@@ -23,9 +21,7 @@ import { adminVerificationRequestsRouter } from './routes/adminVerificationReque
 import { supportRouter } from './routes/support.js';
 import { adminSupportRouter } from './routes/adminSupport.js';
 import { notificationsRouter } from './routes/notifications.js';
-import { pocketsRouter } from './routes/pockets.js';
 import { adminRouter } from './routes/admin.js';
-import { solRouter } from './routes/sol.js';
 import { pinRouter } from './routes/pin.js';
 import { merchantAuthRouter } from './routes/merchantAuth.js';
 import { merchantRouter } from './routes/merchant.js';
@@ -36,6 +32,7 @@ import { businessRouter, adminBusinessRouter } from './routes/business.js';
 import { complianceRouter } from './routes/compliance.js';
 import { servicesRouter, adminServicesRouter } from './routes/services.js';
 import { auditMiddleware, loginAuditMiddleware } from './utils/audit.js';
+import { refundLegacySavings } from './utils/legacySavings.js';
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1); // Railway mete app la dèyè yon pwoksi — san sa, express-rate-limit plante
@@ -50,6 +47,10 @@ app.get('/health', (req, res) => res.json({ ok: true }));
 // Jounal odit: chak aksyon admin/ajan + koneksyon admin/ajan yo.
 app.use('/auth/login', loginAuditMiddleware);
 app.use('/admin', auditMiddleware);
+// Sòl, objektif (BLIC Depo), prè ak pòch yo RETIRE nan BLICPay — wout yo fèmen nèt
+// (kliyan + admin). Done yo rete nan baz la (pa efase), pou yon sit apa pita.
+const RETIRED = ['/goals', '/loans', '/pockets', '/sol', '/admin/sol', '/admin/loans', '/admin/goals', '/admin/pockets'];
+app.use(RETIRED, (req, res) => res.status(410).json({ error: 'Sèvis sa a pa disponib sou BLICPay ankò.', code: 'SERVICE_RETIRED' }));
 app.use('/auth', authRouter);
 app.use('/wallet', walletRouter);
 app.use('/deposits', depositsRouter);
@@ -57,8 +58,6 @@ app.use('/deposits/moncash', moncashRouter);
 app.use('/deposits/natcash', natcashManualRouter);
 app.use('/branches', branchesRouter);
 app.use('/withdrawals', withdrawalsRouter);
-app.use('/goals', goalsRouter);
-app.use('/loans', loansRouter);
 app.use('/transfers', transfersRouter);
 app.use('/kyc', kycRouter);
 app.use('/kyc/didit', kycDiditRouter);
@@ -71,8 +70,6 @@ app.use('/chat', chatRouter);
 app.use('/admin', adminChatRouter);
 app.use('/admin', adminBusinessLeadsRouter);
 app.use('/notifications', notificationsRouter);
-app.use('/pockets', pocketsRouter);
-app.use('/sol', solRouter);
 app.use('/pin', pinRouter);
 app.use('/admin', complianceRouter);
 app.use('/admin', adminServicesRouter);
@@ -93,4 +90,8 @@ app.use((err, req, res, next) => {
 // Pa janm kite yon erè ki pa kenbe fèmen API a pou tout moun.
 process.on('unhandledRejection', (e) => console.error('unhandledRejection', e));
 const port = process.env.PORT || 4000;
-app.listen(port, () => console.log(`BLICPay API ap kouri sou pò ${port}`));
+app.listen(port, () => {
+  console.log(`BLICPay API ap kouri sou pò ${port}`);
+  // Remèt nan balans prensipal la nenpòt lajan ki ta rete nan yon pòch/objektif (sèvis retire).
+  setTimeout(() => refundLegacySavings(), 5000);
+});

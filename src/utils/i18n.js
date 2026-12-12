@@ -12,6 +12,10 @@
 
 const ENTRIES = [
   // ---------- Sekirite operasyon (doub-voye, validasyon ekip) ----------
+  ['Sèvis sa a pa disponib sou BLICPay ankò.', 'Ce service n’est plus disponible sur BLICPay.', 'This service is no longer available on BLICPay.'],
+  ['Lajan remèt nan balans ou', 'Argent remis sur votre solde', 'Money returned to your balance'],
+  ['{0} HTG ki te nan pòch "{1}" remèt nan balans prensipal ou.', '{0} HTG qui étaient dans la poche « {1} » ont été remis sur votre solde principal.', '{0} HTG from the pocket "{1}" was returned to your main balance.'],
+  ['{0} HTG ki te nan objektif "{1}" remèt nan balans prensipal ou.', '{0} HTG qui étaient dans l’objectif « {1} » ont été remis sur votre solde principal.', '{0} HTG from the goal "{1}" was returned to your main balance.'],
   ['Transfè voye', 'Transfert envoyé', 'Transfer sent'],
   ['Ou voye {0} HTG bay {1} ({2}).', 'Vous avez envoyé {0} HTG à {1} ({2}).', 'You sent {0} HTG to {1} ({2}).'],
   ['Ou resevwa lajan', 'Argent reçu', 'Money received'],
