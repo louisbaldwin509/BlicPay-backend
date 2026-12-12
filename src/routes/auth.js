@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { currentClient } from '../utils/requestContext.js';
 import { startSecurityHold } from '../utils/securityHold.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -42,7 +43,8 @@ export const authRouter = Router();
 export function signToken(user) {
   const staff = user.role === 'admin' || user.role === 'agent';
   return jwt.sign({ sub: user.id, role: user.role, tv: user.tokenVersion ?? 0 }, process.env.JWT_SECRET, {
-    expiresIn: staff ? '12h' : '7d',
+    // Sit web: 2 jou (yon navigatè pi fasil pou lòt moun itilize); app: 7 jou.
+    expiresIn: staff ? '12h' : currentClient() === 'web' ? '2d' : '7d',
   });
 }
 

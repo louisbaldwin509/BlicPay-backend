@@ -1,6 +1,7 @@
 // Verifikasyon otomatik antrepriz (Didit KYB): rejis ofisyèl, aksyonè, UBO, AML.
 // Varyab Railway: DIDIT_API_KEY (menm ak KYC a), DIDIT_KYB_WORKFLOW_ID, KYB_FEE_USD (default 100).
 import { prisma } from './db.js';
+import { archiveDiditPdf } from './diditArchive.js';
 import { getUsdHtgRate } from './fxRate.js';
 
 const DIDIT = 'https://verification.didit.me';
@@ -80,8 +81,11 @@ export function summarizeKyb(report) {
 export async function refreshKyb(business) {
   if (!business?.kybSessionId) return business;
   const decision = await fetchKybDecision(business.kybSessionId);
-  return prisma.businessProfile.update({
+  const updated = await prisma.businessProfile.update({
     where: { id: business.id },
     data: { kybStatus: decision.status || business.kybStatus, kybReport: JSON.stringify(decision) },
   });
+  // Achiv konfòmite (PDF chifre) — Didit pa kenbe sesyon yo pou tout tan.
+  archiveDiditPdf({ kind: 'kyb', refId: business.id, userId: business.userId, sessionId: business.kybSessionId, status: decision.status }).catch(() => {});
+  return updated;
 }

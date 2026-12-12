@@ -33,6 +33,11 @@ import { complianceRouter } from './routes/compliance.js';
 import { servicesRouter, adminServicesRouter } from './routes/services.js';
 import { auditMiddleware, loginAuditMiddleware } from './utils/audit.js';
 import { refundLegacySavings } from './utils/legacySavings.js';
+import { freezeMiddleware } from './utils/opsFreeze.js';
+import { requestContextMiddleware } from './utils/requestContext.js';
+import { reportError } from './utils/errorAlerts.js';
+import { prisma } from './utils/db.js';
+import { encryptExistingDocs } from './utils/encryptExistingDocs.js';
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1); // Railway mete app la dèyè yon pwoksi — san sa, express-rate-limit plante
@@ -44,9 +49,21 @@ app.use(express.json({ limit: '10mb' })); // 10mb pou akomode foto dokiman KYC y
 // Tradui erè + notifikasyon yo an Fransè/Anglè selon header X-BLIC-Lang (default Kreyòl).
 app.use(translateResponses);
 app.get('/health', (req, res) => res.json({ ok: true }));
+// Pou siveyans (UptimeRobot, Better Stack…): verifye baz done a reponn tou.
+app.get('/health/deep', async (req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({ ok: true, db: true });
+  } catch {
+    res.status(503).json({ ok: false, db: false });
+  }
+});
 // Jounal odit: chak aksyon admin/ajan + koneksyon admin/ajan yo.
 app.use('/auth/login', loginAuditMiddleware);
 app.use('/admin', auditMiddleware);
+// Bouton "tout jele": bloke operasyon lajan yo lè admin aktive l.
+app.use(freezeMiddleware);
+app.use(requestContextMiddleware);
 // Sòl, objektif (BLIC Depo), prè ak pòch yo RETIRE nan BLICPay — wout yo fèmen nèt
 // (kliyan + admin). Done yo rete nan baz la (pa efase), pou yon sit apa pita.
 const RETIRED = ['/goals', '/loans', '/pockets', '/sol', '/admin/sol', '/admin/loans', '/admin/goals', '/admin/pockets'];
@@ -85,13 +102,16 @@ app.use('/services', servicesRouter);
 // traces to clients while still logging them for you to debug.
 app.use((err, req, res, next) => {
   console.error(err);
+  reportError(err, `${req.method} ${req.path}`);
   res.status(500).json({ error: 'Yon bagay pa mache — eseye ankò pita.' });
 });
 // Pa janm kite yon erè ki pa kenbe fèmen API a pou tout moun.
-process.on('unhandledRejection', (e) => console.error('unhandledRejection', e));
+process.on('unhandledRejection', (e) => { console.error('unhandledRejection', e); reportError(e, 'unhandledRejection'); });
 const port = process.env.PORT || 4000;
 app.listen(port, () => {
   console.log(`BLICPay API ap kouri sou pò ${port}`);
   // Remèt nan balans prensipal la nenpòt lajan ki ta rete nan yon pòch/objektif (sèvis retire).
   setTimeout(() => refundLegacySavings(), 5000);
+  // Chifre dokiman ki te deja nan baz la an klè (yon fwa, idanpotan).
+  setTimeout(() => encryptExistingDocs(), 15000);
 });

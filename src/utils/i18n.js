@@ -12,6 +12,13 @@
 
 const ENTRIES = [
   // ---------- Sekirite operasyon (doub-voye, validasyon ekip) ----------
+  ['Operasyon yo sispann pou yon ti tan pou rezon sekirite. Lajan ou an sekirite — eseye ankò pita.', 'Les opérations sont suspendues un moment pour des raisons de sécurité. Votre argent est en sécurité — réessayez plus tard.', 'Operations are paused for a moment for security reasons. Your money is safe — please try again later.'],
+  ['Bay yon rezon pou jele operasyon yo.', 'Indiquez une raison pour geler les opérations.', 'Give a reason to freeze operations.'],
+  ['Operasyon yo JELE', 'Opérations GELÉES', 'Operations FROZEN'],
+  ['Operasyon yo reprann', 'Opérations reprises', 'Operations resumed'],
+  ['Tout operasyon lajan sispann. Rezon: {0}', 'Toutes les opérations d’argent sont suspendues. Raison : {0}', 'All money operations are paused. Reason: {0}'],
+  ['Transfè, retrè, depo ak acha mache ankò.', 'Transferts, retraits, dépôts et achats fonctionnent à nouveau.', 'Transfers, withdrawals, deposits and purchases work again.'],
+  ['Rapò a pa jwenn.', 'Rapport introuvable.', 'Report not found.'],
   ['Sèvis sa a pa disponib sou BLICPay ankò.', 'Ce service n’est plus disponible sur BLICPay.', 'This service is no longer available on BLICPay.'],
   ['Lajan remèt nan balans ou', 'Argent remis sur votre solde', 'Money returned to your balance'],
   ['{0} HTG ki te nan pòch "{1}" remèt nan balans prensipal ou.', '{0} HTG qui étaient dans la poche « {1} » ont été remis sur votre solde principal.', '{0} HTG from the pocket "{1}" was returned to your main balance.'],

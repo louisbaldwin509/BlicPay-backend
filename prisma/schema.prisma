@@ -769,3 +769,32 @@ model IdempotencyKey {
   @@unique([userId, key])
   @@index([createdAt])
 }
+
+// Achiv konfòmite: rapò PDF Didit (KYC/KYB) BLICPay kenbe POU LI MENM, chifre.
+// Lalwa anti-blanchiman an mande kenbe dosye idantifikasyon 10 an apre fèmti
+// kont lan — Didit (plan gratis) efase sesyon yo apre 1 an. Tab apa pou lis
+// yo pa chaje PDF yo pou anyen.
+model ComplianceArchive {
+  id        String   @id @default(cuid())
+  kind      String   // "kyc" | "kyb"
+  refId     String   // KycVerification.id oswa BusinessProfile.id
+  userId    String
+  sessionId String
+  status    String?  // estati Didit lè PDF la te pran
+  pdfData   String   // PDF la (base64), chifre
+  createdAt DateTime @default(now())
+
+  @@unique([kind, sessionId, status])
+  @@index([userId])
+}
+
+// Bouton "tout jele": an ka atak oswa bug, admin nan kanpe tout operasyon lajan
+// (transfè, retrè, depo, peman, acha) an yon klik. Kliyan yo toujou wè balans yo.
+model OpsFreeze {
+  id        String    @id @default("main")
+  frozen    Boolean   @default(false)
+  reason    String?
+  since     DateTime?
+  by        String?
+  updatedAt DateTime  @updatedAt
+}

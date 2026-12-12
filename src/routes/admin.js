@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { getFreeze, resetFreezeCache } from '../utils/opsFreeze.js';
+import { archiveDiditPdf } from '../utils/diditArchive.js';
 import { startSecurityHold } from '../utils/securityHold.js';
 import { claimStatus, isAlreadyProcessed, withLock, isBusy } from '../utils/claim.js';
 import { getUsdHtgRate } from '../utils/fxRate.js';
@@ -10,7 +12,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireAdmin, requireAdminOrAgent } from '../middleware/auth.js';
 import { memberPayoutDate, getPeriodDates, formatHtDate } from '../utils/solDates.js';
-import { notifyUser } from '../utils/notify.js';
+import { notifyUser, notifyAdmins } from '../utils/notify.js';
 import { staffCreditGate } from '../utils/staffControls.js';
 import { expireStaleMoncashDeposits } from './moncashDeposits.js';
 
@@ -1583,8 +1585,47 @@ adminRouter.post('/kyc/didit/:id/refresh', requireAdmin, async (req, res) => {
     data: { diditStatus: decision.status, diditReport: JSON.stringify(decision) },
     include: { user: { select: { fullName: true, phone: true } } },
   });
+  archiveDiditPdf({ kind: 'kyc', refId: verification.id, userId: verification.userId, sessionId: verification.diditSessionId, status: decision.status }).catch(() => {});
 
   res.json({ verification: updated });
+});
+
+// Bouton "tout jele" (kill switch): kanpe tout operasyon lajan yo an yon klik.
+adminRouter.get('/ops-freeze', requireAdminOrAgent, async (req, res) => {
+  res.json(await getFreeze({ fresh: true }));
+});
+adminRouter.post('/ops-freeze', requireAdmin, async (req, res) => {
+  const frozen = !!req.body?.frozen;
+  const reason = req.body?.reason ? String(req.body.reason).slice(0, 300) : null;
+  if (frozen && !reason) return res.status(400).json({ error: 'Bay yon rezon pou jele operasyon yo.' });
+  const data = { frozen, reason: frozen ? reason : null, since: frozen ? new Date() : null, by: req.user.id };
+  await prisma.opsFreeze.upsert({ where: { id: 'main' }, create: { id: 'main', ...data }, update: data });
+  resetFreezeCache();
+  notifyAdmins({ title: frozen ? 'Operasyon yo JELE' : 'Operasyon yo reprann', body: frozen ? `Tout operasyon lajan sispann. Rezon: ${reason}` : 'Transfè, retrè, depo ak acha mache ankò.', type: 'security' }).catch(() => {});
+  res.json(await getFreeze({ fresh: true }));
+});
+
+// Achiv konfòmite: lis rapò PDF Didit BLICPay kenbe (san PDF la), epi telechaje youn.
+adminRouter.get('/compliance-archive', requireAdmin, async (req, res) => {
+  const where = req.query.userId ? { userId: String(req.query.userId) } : req.query.refId ? { refId: String(req.query.refId) } : {};
+  const items = await prisma.complianceArchive.findMany({ where, orderBy: { createdAt: 'desc' }, take: 200, select: { id: true, kind: true, refId: true, userId: true, sessionId: true, status: true, createdAt: true } });
+  res.json({ items });
+});
+adminRouter.get('/compliance-archive/:id/pdf', requireAdmin, async (req, res) => {
+  const a = await prisma.complianceArchive.findUnique({ where: { id: req.params.id } });
+  if (!a || !a.pdfData) return res.status(404).json({ error: 'Rapò a pa jwenn.' });
+  res.json({ pdf: a.pdfData, filename: `${a.kind}_${a.sessionId}.pdf` });
+});
+// Archive tout verifikasyon fini ki poko gen PDF (pou ansyen dosye yo).
+adminRouter.post('/compliance-archive/backfill', requireAdmin, async (req, res) => {
+  const [kycs, bizs] = await Promise.all([
+    prisma.kycVerification.findMany({ where: { diditStatus: { in: ['Approved', 'Declined', 'In Review'] } }, select: { id: true, userId: true, diditSessionId: true, diditStatus: true } }),
+    prisma.businessProfile.findMany({ where: { kybSessionId: { not: null }, kybStatus: { in: ['Approved', 'Declined', 'In Review'] } }, select: { id: true, userId: true, kybSessionId: true, kybStatus: true } }),
+  ]);
+  let ok = 0;
+  for (const v of kycs) if (await archiveDiditPdf({ kind: 'kyc', refId: v.id, userId: v.userId, sessionId: v.diditSessionId, status: v.diditStatus })) ok++;
+  for (const b of bizs) if (await archiveDiditPdf({ kind: 'kyb', refId: b.id, userId: b.userId, sessionId: b.kybSessionId, status: b.kybStatus })) ok++;
+  res.json({ ok: true, archived: ok, total: kycs.length + bizs.length });
 });
 
 adminRouter.post('/kyc/didit/:id/approve', requireAdmin, async (req, res) => {
@@ -1600,6 +1641,7 @@ adminRouter.post('/kyc/didit/:id/approve', requireAdmin, async (req, res) => {
     prisma.user.update({ where: { id: verification.userId }, data: { verified: true } }),
   ]);
 
+  archiveDiditPdf({ kind: 'kyc', refId: verification.id, userId: verification.userId, sessionId: verification.diditSessionId, status: verification.diditStatus }).catch(() => {});
   await notifyUser(verification.userId, {
     title: 'Kont ou verifye',
     body: 'Idantite w konfime — kont ou verifye kounye a.',

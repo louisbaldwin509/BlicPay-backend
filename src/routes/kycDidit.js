@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { archiveDiditPdf } from '../utils/diditArchive.js';
 import { prisma } from '../utils/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { notifyUser, notifyAdmins } from '../utils/notify.js';
@@ -129,6 +130,8 @@ kycDiditRouter.post('/webhook', async (req, res) => {
         diditReport: JSON.stringify(decision),
       },
     });
+    // Achiv konfòmite (PDF chifre) — Didit pa kenbe sesyon yo pou tout tan.
+    archiveDiditPdf({ kind: 'kyc', refId: verification.id, userId: verification.userId, sessionId, status: decision.status }).catch(() => {});
 
     // Enfòme kliyan an rezilta a rive — men se admin ki ba desizyon final la.
     await notifyUser(verification.userId, {
