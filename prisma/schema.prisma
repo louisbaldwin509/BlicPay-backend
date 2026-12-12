@@ -744,3 +744,19 @@ model OpLock {
   key       String   @id
   createdAt DateTime @default(now())
 }
+
+// Kle anti doub-voye: aplikasyon an voye yon "Idempotency-Key" ak chak operasyon
+// lajan. Si menm kle a rive 2 fwa (doub klik, rezo ki repete), nou pa refè
+// operasyon an — nou remèt menm repons lan. Efase apre 15 minit.
+model IdempotencyKey {
+  id         String   @id @default(cuid())
+  userId     String
+  key        String
+  route      String
+  statusCode Int?
+  body       Json?
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, key])
+  @@index([createdAt])
+}

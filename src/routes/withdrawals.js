@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { withLock, isBusy } from '../utils/claim.js';
 import bcrypt from 'bcryptjs';
 import { requirePin } from '../utils/pinGuard.js';
 import { checkTakeoverCashout } from '../utils/securityAlerts.js';
@@ -64,7 +65,13 @@ withdrawalsRouter.get('/fee-preview', requireAuth, async (req, res) => {
 //
 // PLAFON JOU/SEMÈN/MWA: sèlman aplike sou pòsyon ki PA soti nan yon pòch
 // Sòl (swiv ak `solPayoutBalance`, menm mekanis ak `feeableBalance`).
-withdrawalsRouter.post('/', requireAuth, requireVerified, async (req, res) => {
+withdrawalsRouter.post('/', requireAuth, requireVerified, (req, res, next) => {
+  // Yon sèl retrè alafwa pa kliyan: plafon jou/semèn/mwa yo pa ka kontoune ak 2 demann an menm tan.
+  withLock(prisma, `withdraw:${req.user.id}`, () => createWithdrawal(req, res), 60 * 1000)
+    .catch((e) => (isBusy(e) ? res.status(409).json({ error: 'Yon lòt retrè ap trete — tann yon ti moman.', code: 'IN_PROGRESS' }) : next(e)));
+});
+
+async function createWithdrawal(req, res) {
   const { amount, method, pin, branch, destinationNumber, destinationName } = req.body;
   const numericAmount = Math.round(Number(amount));
 
@@ -178,7 +185,7 @@ withdrawalsRouter.post('/', requireAuth, requireVerified, async (req, res) => {
     }
     throw err;
   }
-});
+}
 
 withdrawalsRouter.get('/:id', requireAuth, async (req, res) => {
   const withdrawal = await prisma.withdrawal.findFirst({ where: { id: req.params.id, userId: req.user.id } });

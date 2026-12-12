@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { applyIdempotency } from '../utils/idempotency.js';
 import { prisma } from '../utils/db.js';
 import { hasAppAccess, PRIVATE_BETA_MESSAGE } from '../utils/access.js';
 // Verifies the Authorization: Bearer <token> header and attaches
@@ -40,7 +41,8 @@ export async function requireAuth(req, res, next) {
     return next(err);
   }
   req.user = { id: payload.sub, role: account.role };
-  next();
+  // Anti doub-voye pou operasyon lajan (si aplikasyon an voye Idempotency-Key).
+  return applyIdempotency(req, res, next);
 }
 // Chain after requireAuth on any admin-only route (SIPÈ admin sèlman —
 // jesyon Sòl, KYC, itilizatè, finans, kreye ajan pou biwo yo, elatriye).
