@@ -257,6 +257,38 @@ authRouter.post('/logout-all', requireAuth, async (req, res) => {
   res.json({ ok: true, token: signToken(updated) });
 });
 
+// Aparèy konfyans kliyan an (kote li konekte). `?deviceId=` make aparèy aktyèl la.
+authRouter.get('/devices', requireAuth, async (req, res) => {
+  const here = req.query.deviceId ? hashDevice(String(req.query.deviceId)) : null;
+  const [devices, bio] = await Promise.all([
+    prisma.trustedDevice.findMany({ where: { userId: req.user.id }, orderBy: { lastUsedAt: 'desc' } }),
+    prisma.biometricKey.findMany({ where: { userId: req.user.id }, select: { deviceHash: true } }),
+  ]);
+  const bioSet = new Set(bio.map((b) => b.deviceHash));
+  res.json({
+    devices: devices.map((d) => ({
+      id: d.id, label: d.label || null, createdAt: d.createdAt, lastUsedAt: d.lastUsedAt,
+      current: here === d.deviceHash, biometric: bioSet.has(d.deviceHash),
+    })),
+  });
+});
+
+// Retire yon aparèy: li pa konfyans ankò (pwochen koneksyon mande kòd imèl),
+// koneksyon biyometrik li anile, epi TOUT lòt sesyon yo fèmen — aparèy kote
+// kliyan an ye a resevwa yon nouvo token pou l rete konekte.
+authRouter.post('/devices/:id/remove', requireAuth, async (req, res) => {
+  const d = await prisma.trustedDevice.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+  if (!d) return res.status(404).json({ error: 'Aparèy sa a pa jwenn.' });
+  const here = req.body?.deviceId ? hashDevice(String(req.body.deviceId)) : null;
+  if (here && here === d.deviceHash) return res.status(400).json({ error: 'Ou pa ka retire aparèy w ap itilize a.' });
+  const [, , updated] = await prisma.$transaction([
+    prisma.trustedDevice.delete({ where: { id: d.id } }),
+    prisma.biometricKey.deleteMany({ where: { userId: req.user.id, deviceHash: d.deviceHash } }),
+    prisma.user.update({ where: { id: req.user.id }, data: { tokenVersion: { increment: 1 } } }),
+  ]);
+  res.json({ ok: true, token: signToken(updated) });
+});
+
 // ---------------------------------------------------------------------------
 // KONEKSYON BIYOMETRIK (Face ID sou iPhone, anprent / vizaj sou Android)
 // ---------------------------------------------------------------------------

@@ -12,6 +12,16 @@
 
 const ENTRIES = [
   // ---------- Sekirite operasyon (doub-voye, validasyon ekip) ----------
+  ['Transfè voye', 'Transfert envoyé', 'Transfer sent'],
+  ['Ou voye {0} HTG bay {1} ({2}).', 'Vous avez envoyé {0} HTG à {1} ({2}).', 'You sent {0} HTG to {1} ({2}).'],
+  ['Ou resevwa lajan', 'Argent reçu', 'Money received'],
+  ['Ou resevwa {0} HTG nan men {1}.', 'Vous avez reçu {0} HTG de {1}.', 'You received {0} HTG from {1}.'],
+  ['Demand retrè anrejistre', 'Demande de retrait enregistrée', 'Withdrawal request recorded'],
+  ['Demand retrè {0} HTG (+ {1} HTG frè) anrejistre. Si se pa ou, kontakte sipò BLICPay touswit.', 'Demande de retrait de {0} HTG (+ {1} HTG de frais) enregistrée. Si ce n’est pas vous, contactez le support BLICPay immédiatement.', 'Withdrawal request of {0} HTG (+ {1} HTG fee) recorded. If this wasn’t you, contact BLICPay support right away.'],
+  ['Peman fèt', 'Paiement effectué', 'Payment made'],
+  ['Ou peye {0} HTG bay {1}.', 'Vous avez payé {0} HTG à {1}.', 'You paid {0} HTG to {1}.'],
+  ['Aparèy sa a pa jwenn.', 'Appareil introuvable.', 'Device not found.'],
+  ['Ou pa ka retire aparèy w ap itilize a.', 'Vous ne pouvez pas retirer l’appareil que vous utilisez.', 'You can’t remove the device you are using.'],
   ['Pou sekirite w, apre yon chanjman sou kont ou, ou ka voye/retire maksimòm {0} HTG jiska {1}.', 'Pour votre sécurité, après une modification sur votre compte, vous pouvez envoyer/retirer au maximum {0} HTG jusqu’au {1}.', 'For your security, after a change on your account you can send/withdraw at most {0} HTG until {1}.'],
   ['Nouvo benefisyè: ou ka voye maksimòm {0} HTG ba li pandan premye 24 è yo.', 'Nouveau bénéficiaire : vous pouvez lui envoyer au maximum {0} HTG pendant les premières 24 h.', 'New recipient: you can send them at most {0} HTG during the first 24 hours.'],
   ['Alèt sekirite', 'Alerte de sécurité', 'Security alert'],

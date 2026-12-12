@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { notifyUser } from '../utils/notify.js';
 import { assertOutgoing, isOutgoingBlocked } from '../utils/securityHold.js';
 import { requirePin } from '../utils/pinGuard.js';
 import { isSafeWebhookUrl } from '../utils/safeUrl.js';
@@ -124,5 +125,6 @@ paymentsRouter.post('/:id/pay', requireAuth, async (req, res) => {
     }).catch(() => {});
   }
 
+  notifyUser(req.user.id, { title: 'Peman fèt', body: `Ou peye ${payment.amount.toLocaleString('fr-FR')} HTG bay ${payment.merchant.businessName || 'yon machann'}.`, type: 'general' }).catch(() => {});
   res.json({ ok: true, status: updatedPayment.status });
 });

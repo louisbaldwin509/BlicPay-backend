@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { notifyUser } from '../utils/notify.js';
 import { assertOutgoing, isOutgoingBlocked } from '../utils/securityHold.js';
 import { withLock, isBusy } from '../utils/claim.js';
 import bcrypt from 'bcryptjs';
@@ -175,6 +176,7 @@ async function createWithdrawal(req, res) {
 
     checkTakeoverCashout(req.user.id, numericAmount, 'withdrawal', withdrawal.reference || withdrawal.id).catch(() => {});
     res.status(201).json({ withdrawal });
+    notifyUser(req.user.id, { title: 'Demand retrè anrejistre', body: `Demand retrè ${numericAmount.toLocaleString('fr-FR')} HTG (+ ${fee.toLocaleString('fr-FR')} HTG frè) anrejistre. Si se pa ou, kontakte sipò BLICPay touswit.`, type: 'withdrawal' }).catch(() => {});
 
     await notifyAdmins({
       title: 'Nouvo demand retrè',

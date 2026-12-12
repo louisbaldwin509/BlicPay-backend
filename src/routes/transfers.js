@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { notifyUser } from '../utils/notify.js';
 import { assertOutgoing, isOutgoingBlocked } from '../utils/securityHold.js';
 import { requirePin } from '../utils/pinGuard.js';
 import { checkTakeoverCashout } from '../utils/securityAlerts.js';
@@ -65,6 +66,12 @@ transfersRouter.post('/', requireVerified, async (req, res) => {
 
     checkTakeoverCashout(req.user.id, numericAmount, 'transfer', transfer.id).catch(() => {});
     res.status(201).json({ transfer });
+    // Notifikasyon pou chak transfè (moun ki voye + moun ki resevwa): si se pa li, kliyan an wè l touswit.
+    const amt = numericAmount.toLocaleString('fr-FR');
+    prisma.user.findUnique({ where: { id: req.user.id }, select: { fullName: true } }).then((me) => Promise.all([
+      notifyUser(req.user.id, { title: 'Transfè voye', body: `Ou voye ${amt} HTG bay ${maskPerson(recipient.fullName)} (${recipient.clientId}).`, type: 'general' }),
+      notifyUser(recipient.id, { title: 'Ou resevwa lajan', body: `Ou resevwa ${amt} HTG nan men ${maskPerson(me?.fullName)}.`, type: 'general' }),
+    ])).catch(() => {});
   } catch (err) {
     if (isOutgoingBlocked(err)) return res.status(err.http).json(err.payload);
     if (err.message === 'INSUFFICIENT_BALANCE') {
