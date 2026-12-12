@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { startSecurityHold } from '../utils/securityHold.js';
 import { claimStatus, isAlreadyProcessed, withLock, isBusy } from '../utils/claim.js';
 import { getUsdHtgRate } from '../utils/fxRate.js';
 import { afterDepositConfirmed } from '../utils/kybFee.js';
@@ -1215,6 +1216,14 @@ adminRouter.post('/users/:id/totp-reset', requireAdmin, async (req, res) => {
   const u = await prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true } });
   if (!u) return res.status(404).json({ error: 'Kont lan pa jwenn.' });
   await prisma.user.update({ where: { id: u.id }, data: { totpSecret: null, totpPendingSecret: null, totpEnabledAt: null, totpLastStep: null, tokenVersion: { increment: 1 } } });
+  await startSecurityHold(u.id, 'totp');
+  res.json({ ok: true });
+});
+
+// Leve peryòd prekosyon an (apre sipò fin verifye se vrèman kliyan an).
+adminRouter.post('/users/:id/security-hold/clear', requireAdmin, async (req, res) => {
+  const r = await prisma.user.updateMany({ where: { id: req.params.id }, data: { securityHoldUntil: null, securityHoldSince: null, securityHoldReason: null } });
+  if (!r.count) return res.status(404).json({ error: 'Kont lan pa jwenn.' });
   res.json({ ok: true });
 });
 

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { assertOutgoing, isOutgoingBlocked } from '../utils/securityHold.js';
 import { withLock, isBusy } from '../utils/claim.js';
 import bcrypt from 'bcryptjs';
 import { requirePin } from '../utils/pinGuard.js';
@@ -155,6 +156,7 @@ async function createWithdrawal(req, res) {
       if (updateResult.count === 0) {
         throw new Error('INSUFFICIENT_BALANCE');
       }
+      await assertOutgoing(req.user.id, numericAmount, { db: tx });
 
       return tx.withdrawal.create({
         data: {
@@ -180,6 +182,7 @@ async function createWithdrawal(req, res) {
       type: 'withdrawal',
     });
   } catch (err) {
+    if (isOutgoingBlocked(err)) return res.status(err.http).json(err.payload);
     if (err.message === 'INSUFFICIENT_BALANCE') {
       return res.status(400).json({ error: `Ou pa gen ase lajan — retrè sa a mande ${totalDeducted.toLocaleString('fr-FR')} HTG (montan + ${fee.toLocaleString('fr-FR')} HTG frè).` });
     }

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { assertOutgoing, isOutgoingBlocked } from '../utils/securityHold.js';
 import { requirePin } from '../utils/pinGuard.js';
 import { checkTakeoverCashout } from '../utils/securityAlerts.js';
 import { prisma } from '../utils/db.js';
@@ -49,6 +50,8 @@ transfersRouter.post('/', requireVerified, async (req, res) => {
       if (senderUpdate.count === 0) {
         throw new Error('INSUFFICIENT_BALANCE');
       }
+      // Peryòd prekosyon + limit nouvo benefisyè (liy kliyan an bloke isit la).
+      await assertOutgoing(req.user.id, numericAmount, { toUserId: recipient.id, db: tx });
 
       await tx.user.update({
         where: { id: recipient.id },
@@ -63,6 +66,7 @@ transfersRouter.post('/', requireVerified, async (req, res) => {
     checkTakeoverCashout(req.user.id, numericAmount, 'transfer', transfer.id).catch(() => {});
     res.status(201).json({ transfer });
   } catch (err) {
+    if (isOutgoingBlocked(err)) return res.status(err.http).json(err.payload);
     if (err.message === 'INSUFFICIENT_BALANCE') {
       return res.status(400).json({ error: 'Ou pa gen ase lajan pou transfè sa a.' });
     }

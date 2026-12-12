@@ -12,6 +12,15 @@
 
 const ENTRIES = [
   // ---------- Sekirite operasyon (doub-voye, validasyon ekip) ----------
+  ['Pou sekirite w, apre yon chanjman sou kont ou, ou ka voye/retire maksimòm {0} HTG jiska {1}.', 'Pour votre sécurité, après une modification sur votre compte, vous pouvez envoyer/retirer au maximum {0} HTG jusqu’au {1}.', 'For your security, after a change on your account you can send/withdraw at most {0} HTG until {1}.'],
+  ['Nouvo benefisyè: ou ka voye maksimòm {0} HTG ba li pandan premye 24 è yo.', 'Nouveau bénéficiaire : vous pouvez lui envoyer au maximum {0} HTG pendant les premières 24 h.', 'New recipient: you can send them at most {0} HTG during the first 24 hours.'],
+  ['Alèt sekirite', 'Alerte de sécurité', 'Security alert'],
+  ['{0}. Pou pwoteje w, lajan k ap soti limite a {1} HTG pandan 24 è. Si se pa ou, kontakte sipò BLICPay touswit.', '{0}. Pour vous protéger, les sorties d’argent sont limitées à {1} HTG pendant 24 h. Si ce n’est pas vous, contactez le support BLICPay immédiatement.', '{0}. To protect you, outgoing money is limited to {1} HTG for 24 hours. If this wasn’t you, contact BLICPay support right away.'],
+  ['Koneksyon sou yon nouvo aparèy', 'Connexion depuis un nouvel appareil', 'Sign-in from a new device'],
+  ['Modpas la chanje', 'Mot de passe modifié', 'Password changed'],
+  ['Kòd PIN lan chanje', 'Code PIN modifié', 'PIN changed'],
+  ['Imèl la chanje', 'Adresse e-mail modifiée', 'Email address changed'],
+  ['Kòd 2 etap reyinisyalize', 'Validation en 2 étapes réinitialisée', '2-step verification reset'],
   ['Operasyon sa a deja ap trete — tann yon ti moman.', 'Cette opération est déjà en cours — patientez un instant.', 'This operation is already being processed — please wait a moment.'],
   ['Yon lòt retrè ap trete — tann yon ti moman.', 'Un autre retrait est en cours — patientez un instant.', 'Another withdrawal is being processed — please wait a moment.'],
   ['Peryòd sa a deja ap trete — tann yon ti moman.', 'Cette période est déjà en cours de traitement — patientez.', 'This period is already being processed — please wait.'],

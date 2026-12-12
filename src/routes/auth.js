@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { startSecurityHold } from '../utils/securityHold.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../utils/db.js';
@@ -166,7 +167,11 @@ authRouter.post('/login/verify', codeLimiter, async (req, res) => {
   const user = r.user;
   if (user.blocked || user.deletedAt) return res.status(403).json({ error: 'Kont sa a bloke. Kontakte sipò BLICPay.' });
   if (!hasAppAccess(user)) return res.status(403).json({ error: PRIVATE_BETA_MESSAGE, code: 'PRIVATE_BETA' });
+  // Nouvo aparèy sou yon kont ki te deja gen lòt aparèy → peryòd prekosyon 24 è.
+  const knownDevices = await prisma.trustedDevice.count({ where: { userId: user.id } });
+  const alreadyTrusted = deviceId ? await prisma.trustedDevice.count({ where: { userId: user.id, deviceHash: hashDevice(deviceId) } }) : 0;
   await trustDevice(user.id, deviceId, deviceLabel);
+  if (knownDevices > 0 && !alreadyTrusted) await startSecurityHold(user.id, 'new_device', reqLang(req));
   // Premye imèl konfime → imèl byenveni (yon sèl fwa).
   if (user.role === 'member' && !user.welcomeSentAt && (await sendWelcome('welcome', user, reqLang(req)))) {
     await prisma.user.update({ where: { id: user.id }, data: { welcomeSentAt: new Date() } }).catch(() => {});
@@ -206,6 +211,7 @@ authRouter.post('/password/reset', codeLimiter, async (req, res) => {
     prisma.trustedDevice.deleteMany({ where: { userId: r.user.id } }),
     prisma.biometricKey.deleteMany({ where: { userId: r.user.id } }),
   ]);
+  await startSecurityHold(r.user.id, 'password', reqLang(req));
   res.json({ ok: true });
 });
 
@@ -239,6 +245,7 @@ authRouter.post('/change-password', loginLimiter, requireAuth, async (req, res) 
   const updated = await prisma.user.update({ where: { id: user.id }, data: { passwordHash, tokenVersion: { increment: 1 }, passwordChangedAt: new Date() } });
   // Koneksyon biyometrik sou LÒT aparèy yo anile tou (aparèy sa a ka reaktive l).
   await prisma.biometricKey.deleteMany({ where: { userId: user.id, NOT: { deviceHash: hashDevice(req.body?.deviceId || '-') } } }).catch(() => {});
+  await startSecurityHold(user.id, 'password', reqLang(req));
   res.json({ ok: true, token: signToken(updated) });
 });
 
@@ -366,5 +373,6 @@ authRouter.post('/me/email/verify', codeLimiter, requireAuth, async (req, res) =
   const taken = await prisma.user.findUnique({ where: { email: r.user.pendingEmail } });
   if (taken && taken.id !== r.user.id) return res.status(409).json({ error: 'Yon kont deja itilize imèl sa a.' });
   const u = await prisma.user.update({ where: { id: r.user.id }, data: { email: r.user.pendingEmail, pendingEmail: null, emailVerifiedAt: new Date() } });
+  await startSecurityHold(u.id, 'email', reqLang(req));
   res.json({ ok: true, email: u.email });
 });

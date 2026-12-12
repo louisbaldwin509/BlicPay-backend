@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { assertOutgoing, isOutgoingBlocked } from '../utils/securityHold.js';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireVerified, requireAdmin } from '../middleware/auth.js';
@@ -105,6 +106,7 @@ async function debitAndCreateOrder(userId, data) {
       data: { balance: { decrement: data.totalHtg } },
     });
     if (upd.count === 0) throw new Error('INSUFFICIENT_BALANCE');
+    await assertOutgoing(userId, data.totalHtg, { db: tx });
     // Limit pa jou: tcheke APRE nou bloke liy kliyan an pou de acha an menm tan pa depase l
     const { dailyLimitUsd, giftLimitUsd } = await serviceSettings();
     const used = await spentLast24h(tx, userId);
@@ -301,6 +303,7 @@ servicesRouter.post('/airtime', requireVerified, async (req, res) => {
     });
     consume(quote.costUsd);
   } catch (err) {
+    if (isOutgoingBlocked(err)) return res.status(err.http).json(err.payload);
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
     if (err.message === 'DAILY_LIMIT' || err.message === 'GIFT_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id, err.message));
     console.error('service debit', err.message);
@@ -483,6 +486,7 @@ servicesRouter.post('/giftcards', requireVerified, async (req, res) => {
     });
     consume(quote.costUsd);
   } catch (err) {
+    if (isOutgoingBlocked(err)) return res.status(err.http).json(err.payload);
     if (err.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan sou balans ou.' });
     if (err.message === 'DAILY_LIMIT' || err.message === 'GIFT_LIMIT') return res.status(400).json(await dailyLimitError(req.user.id, err.message));
     console.error('service debit', err.message);

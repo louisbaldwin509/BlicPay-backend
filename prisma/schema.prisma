@@ -30,6 +30,11 @@ model User {
   totpEnabledAt     DateTime? // dat doub verifikasyon an aktive
   totpLastStep      Int?      // dènye peryòd kòd ki itilize (yon kòd pa ka sèvi 2 fwa)
   passwordChangedAt DateTime? // dènye chanjman/reyinisyalizasyon modpas (alèt vòl kont)
+  // Peryòd prekosyon (24 è) apre yon chanjman sansib (nouvo aparèy, modpas, PIN, imèl):
+  // lajan k ap soti limite pandan tan sa a, pou yon moun ki vòlè kont lan pa ka vide l.
+  securityHoldSince  DateTime?
+  securityHoldUntil  DateTime?
+  securityHoldReason String?
   employeeCode String?   @unique // kòd entèn otomatik pou AJAN sèlman, egzanp "AJT-738204"
   email        String?   @unique // kliyan + ajan (kontak/rekiperasyon kont)
   idNumber     String?   // nimewo pyès idantite ajan an (CIN)

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { startSecurityHold } from '../utils/securityHold.js';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../utils/db.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -33,6 +34,8 @@ pinRouter.post('/set', loginLimiter, async (req, res) => {
     where: { id: req.user.id },
     data: { pinHash, pinFailedCount: 0, pinLockCount: 0, pinLockedUntil: null, ...(user.pinHash ? { tokenVersion: { increment: 1 } } : {}) },
   });
+  // Chanje yon PIN ki te egziste (pa premye kreyasyon) → peryòd prekosyon.
+  if (user.pinHash) await startSecurityHold(user.id, 'pin', String(req.headers['x-blic-lang'] || 'fr').slice(0, 2));
 
   res.json({ ok: true, token: signToken(updated) });
 });

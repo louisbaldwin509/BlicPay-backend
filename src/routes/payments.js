@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { assertOutgoing, isOutgoingBlocked } from '../utils/securityHold.js';
 import { requirePin } from '../utils/pinGuard.js';
 import { isSafeWebhookUrl } from '../utils/safeUrl.js';
 import { prisma } from '../utils/db.js';
@@ -95,10 +96,13 @@ paymentsRouter.post('/:id/pay', requireAuth, async (req, res) => {
         data: { balance: { decrement: payment.amount } },
       });
       if (debited.count !== 1) throw Object.assign(new Error('Ou pa gen ase lajan pou peman sa a.'), { http: 400 });
+      // Peman sa a deja konte nan total la (paidAt mete pi wo) → montan 0 isit la.
+      await assertOutgoing(req.user.id, 0, { db: tx });
       await tx.merchant.update({ where: { id: payment.merchantId }, data: { balance: { increment: payment.amount } } });
       return tx.paymentRequest.findUnique({ where: { id: payment.id } });
     });
   } catch (err) {
+    if (isOutgoingBlocked(err)) return res.status(err.http).json(err.payload);
     if (err.http) return res.status(err.http).json({ error: err.message });
     console.error('payment pay', err.message);
     return res.status(500).json({ error: 'Peman an pa t pase — eseye ankò.' });
