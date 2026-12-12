@@ -132,15 +132,18 @@ solRouter.post('/memberships/:id/pay-integration-fee', requireAuth, async (req, 
 
   const fee = Math.round(membership.group.amount * membership.group.maxMembers * SOL_INTEGRATION_FEE_RATE);
 
-  const updateResult = await prisma.user.updateMany({
-    where: { id: req.user.id, balance: { gte: fee } },
-    data: { balance: { decrement: fee } },
-  });
-  if (updateResult.count === 0) {
-    return res.status(400).json({ error: `Ou pa gen ase lajan pou peye frè entegrasyon an (${fee.toLocaleString('fr-FR')} HTG).` });
+  try {
+    await prisma.$transaction(async (tx) => {
+      const mark = await tx.solMembership.updateMany({ where: { id: membership.id, status: 'pending', integrationFeePaid: false }, data: { integrationFeePaid: true, integrationFeePaidAt: new Date() } });
+      if (mark.count === 0) throw new Error('ALREADY_PAID');
+      const debit = await tx.user.updateMany({ where: { id: req.user.id, balance: { gte: fee } }, data: { balance: { decrement: fee } } });
+      if (debit.count === 0) throw new Error('INSUFFICIENT_BALANCE');
+    });
+  } catch (e) {
+    if (e.message === 'ALREADY_PAID') return res.status(409).json({ error: 'Ou deja peye frè entegrasyon an pou demand sa a.' });
+    if (e.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: `Ou pa gen ase lajan pou peye frè entegrasyon an (${fee.toLocaleString('fr-FR')} HTG).` });
+    throw e;
   }
-
-  await prisma.solMembership.update({ where: { id: membership.id }, data: { integrationFeePaid: true, integrationFeePaidAt: new Date() } });
 
   res.json({ ok: true, fee });
 });

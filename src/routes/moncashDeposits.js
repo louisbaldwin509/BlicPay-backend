@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { claimStatus, isAlreadyProcessed } from '../utils/claim.js';
 import { afterDepositConfirmed } from '../utils/kybFee.js';
 import { prisma } from '../utils/db.js';
 import { requireAuth, requireVerified } from '../middleware/auth.js';
@@ -99,20 +100,23 @@ moncashRouter.get('/callback', async (req, res) => {
     const succeeded = String(txMessage || '').toLowerCase() === 'successful';
 
     if (!succeeded || !paidCorrectAmount) {
-      await prisma.deposit.update({ where: { id: deposit.id }, data: { status: 'rejected' } });
+      await prisma.deposit.updateMany({ where: { id: deposit.id, status: 'pending' }, data: { status: 'rejected' } });
       return res.redirect(`${CLIENT_APP_URL}/depo-echwe`);
     }
 
-    await prisma.$transaction([
-      prisma.deposit.update({
-        where: { id: deposit.id },
-        data: { status: 'confirmed', confirmedAt: new Date(), confirmedBy: 'moncash-auto' },
-      }),
-      prisma.user.update({
-        where: { id: deposit.userId },
-        data: { balance: { increment: deposit.amount }, feeableBalance: { increment: deposit.amount } },
-      }),
-    ]);
+    try {
+      await prisma.$transaction(async (tx) => {
+        await claimStatus(tx.deposit, deposit.id, 'pending', { status: 'confirmed', confirmedAt: new Date(), confirmedBy: 'moncash-auto' });
+        await tx.user.update({
+          where: { id: deposit.userId },
+          data: { balance: { increment: deposit.amount }, feeableBalance: { increment: deposit.amount } },
+        });
+      });
+    } catch (e) {
+      // MonCash rele callback la 2 fwa an menm tan → dezyèm nan pa kredite anyen.
+      if (isAlreadyProcessed(e)) return res.redirect(`${CLIENT_APP_URL}/depo-konfime`);
+      throw e;
+    }
 
     await notifyUser(deposit.userId, {
       title: 'Depo konfime',

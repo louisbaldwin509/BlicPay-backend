@@ -737,3 +737,10 @@ model ChatSetting {
   endTime   String   @default("18:00")
   updatedAt DateTime @updatedAt
 }
+
+// Kadna kout pou operasyon ki pa dwe janm kouri 2 fwa an menm tan (egzanp: trete
+// yon peryòd Sòl). Kle a inik — si yon lòt demann deja kenbe l, nou refize.
+model OpLock {
+  key       String   @id
+  createdAt DateTime @default(now())
+}

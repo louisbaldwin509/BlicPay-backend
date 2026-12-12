@@ -2,6 +2,8 @@ import { chatRouter, adminChatRouter } from './routes/chat.js';
 import { businessLeadsRouter, adminBusinessLeadsRouter } from './routes/businessLeads.js';
 import 'dotenv/config';
 import express from 'express';
+// Fè erè nan wout async yo ale nan handler erè a olye yo kraze tout sèvè a.
+import 'express-async-errors';
 import helmet from 'helmet';
 import cors from 'cors';
 import { authRouter } from './routes/auth.js';
@@ -88,5 +90,7 @@ app.use((err, req, res, next) => {
   console.error(err);
   res.status(500).json({ error: 'Yon bagay pa mache — eseye ankò pita.' });
 });
+// Pa janm kite yon erè ki pa kenbe fèmen API a pou tout moun.
+process.on('unhandledRejection', (e) => console.error('unhandledRejection', e));
 const port = process.env.PORT || 4000;
 app.listen(port, () => console.log(`BLICPay API ap kouri sou pò ${port}`));

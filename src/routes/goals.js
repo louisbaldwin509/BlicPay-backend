@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { claimStatus, isAlreadyProcessed } from '../utils/claim.js';
 import { prisma } from '../utils/db.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -38,17 +39,22 @@ goalsRouter.post('/:id/deposit', async (req, res) => {
   if (!goal) return res.status(404).json({ error: 'Objektif la pa jwenn.' });
   if (goal.status !== 'active') return res.status(409).json({ error: 'Objektif sa a pa aktif ankò.' });
 
-  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
-  if (user.balance < numericAmount) return res.status(400).json({ error: 'Ou pa gen ase lajan.' });
-
-  const newSaved = goal.saved + Math.round(numericAmount);
-  const [, updatedGoal] = await prisma.$transaction([
-    prisma.user.update({ where: { id: user.id }, data: { balance: { decrement: Math.round(numericAmount) } } }),
-    prisma.savingsGoal.update({
-      where: { id: goal.id },
-      data: { saved: newSaved, status: newSaved >= goal.target ? 'completed' : 'active' },
-    }),
-  ]);
+  const amt = Math.round(numericAmount);
+  let updatedGoal;
+  try {
+    updatedGoal = await prisma.$transaction(async (tx) => {
+      const debit = await tx.user.updateMany({ where: { id: req.user.id, balance: { gte: amt } }, data: { balance: { decrement: amt } } });
+      if (debit.count === 0) throw new Error('INSUFFICIENT_BALANCE');
+      const credit = await tx.savingsGoal.updateMany({ where: { id: goal.id, status: 'active' }, data: { saved: { increment: amt } } });
+      if (credit.count === 0) throw new Error('GOAL_INACTIVE');
+      const g = await tx.savingsGoal.findUnique({ where: { id: goal.id } });
+      return g.saved >= g.target ? tx.savingsGoal.update({ where: { id: g.id }, data: { status: 'completed' } }) : g;
+    });
+  } catch (e) {
+    if (e.message === 'INSUFFICIENT_BALANCE') return res.status(400).json({ error: 'Ou pa gen ase lajan.' });
+    if (e.message === 'GOAL_INACTIVE') return res.status(409).json({ error: 'Objektif sa a pa aktif ankò.' });
+    throw e;
+  }
 
   res.json({ goal: updatedGoal });
 });
@@ -66,13 +72,21 @@ goalsRouter.post('/:id/withdraw', async (req, res) => {
     return res.status(409).json({ error: 'Objektif sa a poko atenn — sèvi ak retrè ijans si ou vle retire l kanmenm.' });
   }
 
-  const fee = emergency ? Math.round(goal.saved * EMERGENCY_FEE_RATE) : 0;
-  const net = goal.saved - fee;
-
-  const [, updatedGoal] = await prisma.$transaction([
-    prisma.user.update({ where: { id: req.user.id }, data: { balance: { increment: net } } }),
-    prisma.savingsGoal.update({ where: { id: goal.id }, data: { status: 'withdrawn' } }),
-  ]);
+  let fee = 0; let net = 0; let updatedGoal;
+  try {
+    updatedGoal = await prisma.$transaction(async (tx) => {
+      // Reklame objektif la AN PREMYE (estati + montan an menm moman) — yon 2yèm demann jwenn 0.
+      await claimStatus(tx.savingsGoal, goal.id, emergency ? ['active', 'completed'] : 'completed', { status: 'withdrawn' });
+      const g = await tx.savingsGoal.findUnique({ where: { id: goal.id } });
+      fee = emergency ? Math.round(g.saved * EMERGENCY_FEE_RATE) : 0;
+      net = g.saved - fee;
+      if (net > 0) await tx.user.update({ where: { id: req.user.id }, data: { balance: { increment: net } } });
+      return g;
+    });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Objektif sa a deja retire.' });
+    throw e;
+  }
 
   res.json({ goal: updatedGoal, fee, net });
 });

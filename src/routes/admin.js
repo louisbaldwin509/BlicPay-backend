@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { claimStatus, isAlreadyProcessed, withLock, isBusy } from '../utils/claim.js';
 import { getUsdHtgRate } from '../utils/fxRate.js';
 import { afterDepositConfirmed } from '../utils/kybFee.js';
 import { PROFILE_SELECT } from '../utils/clientProfile.js';
@@ -587,16 +588,16 @@ adminRouter.post('/deposits/:id/confirm', requireAdminOrAgent, async (req, res) 
   const branchError = await checkAgentBranchAccess(req, deposit);
   if (branchError) return res.status(403).json({ error: branchError });
 
-  const [, updatedUser] = await prisma.$transaction([
-    prisma.deposit.update({
-      where: { id: deposit.id },
-      data: { status: 'confirmed', confirmedAt: new Date(), confirmedBy: req.user.id },
-    }),
-    prisma.user.update({
-      where: { id: deposit.userId },
-      data: { balance: { increment: deposit.amount } },
-    }),
-  ]);
+  let updatedUser;
+  try {
+    updatedUser = await prisma.$transaction(async (tx) => {
+      await claimStatus(tx.deposit, deposit.id, 'pending', { status: 'confirmed', confirmedAt: new Date(), confirmedBy: req.user.id });
+      return tx.user.update({ where: { id: deposit.userId }, data: { balance: { increment: deposit.amount } } });
+    });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Depo sa a deja trete.' });
+    throw e;
+  }
 
   await notifyUser(deposit.userId, {
     title: 'Depo konfime',
@@ -617,10 +618,12 @@ adminRouter.post('/deposits/:id/reject', requireAdminOrAgent, async (req, res) =
   const branchError = await checkAgentBranchAccess(req, deposit);
   if (branchError) return res.status(403).json({ error: branchError });
 
-  await prisma.deposit.update({
-    where: { id: deposit.id },
-    data: { status: 'rejected', confirmedAt: new Date(), confirmedBy: req.user.id },
-  });
+  try {
+    await claimStatus(prisma.deposit, deposit.id, 'pending', { status: 'rejected', confirmedAt: new Date(), confirmedBy: req.user.id });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Depo sa a deja trete.' });
+    throw e;
+  }
 
   await notifyUser(deposit.userId, {
     title: 'Depo refize',
@@ -783,10 +786,13 @@ adminRouter.post('/sol/requests/:id/approve', requireAdmin, async (req, res) => 
     }
   }
 
-  const updated = await prisma.solMembership.update({
-    where: { id: membership.id },
-    data: { status: 'approved', turnIndex: position, decidedAt: new Date(), decidedBy: req.user.id },
-  });
+  try {
+    await claimStatus(prisma.solMembership, membership.id, 'pending', { status: 'approved', turnIndex: position, decidedAt: new Date(), decidedBy: req.user.id });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Demand sa a deja trete.' });
+    throw e;
+  }
+  const updated = await prisma.solMembership.findUnique({ where: { id: membership.id } });
 
   await notifyUser(membership.userId, {
     title: 'Demand Sòl apwouve',
@@ -876,7 +882,13 @@ adminRouter.post('/sol/groups/:id/start', requireAdmin, async (req, res) => {
 
 // Admin "trete" peryòd aktyèl la: eseye kolekte kotizasyon tout manm ki poko
 // peye, aplike gras/penalite si nesesè, epi vèse pòch la si TOUT MOUN peye.
-adminRouter.post('/sol/groups/:id/process-period', requireAdmin, async (req, res) => {
+adminRouter.post('/sol/groups/:id/process-period', requireAdmin, (req, res, next) => {
+  // Kadna: si admin nan klike 2 fwa, dezyèm nan pa ka koleksyone/vèse pòch la yon 2yèm fwa.
+  withLock(prisma, `sol-period:${req.params.id}`, () => processSolPeriod(req, res))
+    .catch((e) => (isBusy(e) ? res.status(409).json({ error: 'Peryòd sa a deja ap trete — tann yon ti moman.' }) : next(e)));
+});
+
+async function processSolPeriod(req, res) {
   const group = await prisma.solGroup.findUnique({ where: { id: req.params.id } });
   if (!group) return res.status(404).json({ error: 'Gwoup sa a pa jwenn.' });
   if (!group.startedAt) return res.status(409).json({ error: 'Wotasyon sa a poko kòmanse.' });
@@ -1014,7 +1026,7 @@ adminRouter.post('/sol/groups/:id/process-period', requireAdmin, async (req, res
   }
 
   res.json({ ok: true, results, payouts, allPaid });
-});
+}
 
 // Admin eskli yon manm apre twòp reta oswa yon defo apre li fin resevwa pòch
 // li — bannisman an PÈMANAN pou Sòl AK Prè, men lòt sèvis yo rete aksesib.
@@ -1046,16 +1058,18 @@ adminRouter.post('/sol/requests/:id/reject', requireAdmin, async (req, res) => {
     return res.status(409).json({ error: 'Demand sa a deja trete.' });
   }
 
-  await prisma.solMembership.update({
-    where: { id: membership.id },
-    data: { status: 'rejected', decidedAt: new Date(), decidedBy: req.user.id },
-  });
-
   // Si kliyan an te deja peye frè entegrasyon an, remèt li — refi a pa fòt li.
-  let refundedFee = 0;
-  if (membership.integrationFeePaid) {
-    refundedFee = Math.round(membership.group.amount * membership.group.maxMembers * SOL_INTEGRATION_FEE_RATE);
-    await prisma.user.update({ where: { id: membership.userId }, data: { balance: { increment: refundedFee } } });
+  const refundedFee = membership.integrationFeePaid
+    ? Math.round(membership.group.amount * membership.group.maxMembers * SOL_INTEGRATION_FEE_RATE)
+    : 0;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await claimStatus(tx.solMembership, membership.id, 'pending', { status: 'rejected', decidedAt: new Date(), decidedBy: req.user.id });
+      if (refundedFee > 0) await tx.user.update({ where: { id: membership.userId }, data: { balance: { increment: refundedFee } } });
+    });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Demand sa a deja trete.' });
+    throw e;
   }
 
   await notifyUser(membership.userId, {
@@ -1213,14 +1227,14 @@ adminRouter.post('/users/:id/adjust-balance', requireAdmin, async (req, res) => 
 
   const user = await prisma.user.findUnique({ where: { id: req.params.id } });
   if (!user) return res.status(404).json({ error: 'Itilizatè a pa jwenn.' });
-  if (numericAmount < 0 && user.balance + numericAmount < 0) {
-    return res.status(400).json({ error: 'Balans lan pa ka pase anba 0.' });
-  }
-
-  const updated = await prisma.user.update({
-    where: { id: user.id },
-    data: { balance: { increment: Math.round(numericAmount) } },
+  const delta = Math.round(numericAmount);
+  // Kondisyon an fèt nan menm UPDATE la: yon ajisteman negatif pa janm fè balans lan pase anba 0.
+  const r = await prisma.user.updateMany({
+    where: { id: user.id, ...(delta < 0 ? { balance: { gte: -delta } } : {}) },
+    data: { balance: { increment: delta } },
   });
+  if (r.count === 0) return res.status(400).json({ error: 'Balans lan pa ka pase anba 0.' });
+  const updated = await prisma.user.findUnique({ where: { id: user.id }, select: { balance: true } });
 
   res.json({ ok: true, newBalance: updated.balance });
 });
@@ -1364,13 +1378,15 @@ adminRouter.post('/withdrawals/:id/confirm', requireAdminOrAgent, async (req, re
 
   // Balans lan te deja retire lè demand la te fèt — konfimasyon an jis mache
   // dosye a kòm trete, li pa touche balans lan ankò.
-  await prisma.withdrawal.update({
-    where: { id: withdrawal.id },
-    data: {
+  try {
+    await claimStatus(prisma.withdrawal, withdrawal.id, 'pending', {
       status: 'confirmed', confirmedAt: new Date(), confirmedBy: req.user.id,
       ...(proofImage ? { proofImage, proofMimeType: proofMimeType || null } : {}),
-    },
-  });
+    });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Retrè sa a deja trete.' });
+    throw e;
+  }
 
   await notifyUser(withdrawal.userId, {
     title: 'Retrè konfime',
@@ -1390,13 +1406,15 @@ adminRouter.post('/withdrawals/:id/reject', requireAdminOrAgent, async (req, res
 
   // Refize yon retrè remèt lajan an nan balans kliyan an, paske li te deja
   // retire lè demand la te fèt.
-  await prisma.$transaction([
-    prisma.withdrawal.update({
-      where: { id: withdrawal.id },
-      data: { status: 'rejected', confirmedAt: new Date(), confirmedBy: req.user.id },
-    }),
-    prisma.user.update({ where: { id: withdrawal.userId }, data: { balance: { increment: withdrawal.amount } } }),
-  ]);
+  try {
+    await prisma.$transaction(async (tx) => {
+      await claimStatus(tx.withdrawal, withdrawal.id, 'pending', { status: 'rejected', confirmedAt: new Date(), confirmedBy: req.user.id });
+      await tx.user.update({ where: { id: withdrawal.userId }, data: { balance: { increment: withdrawal.amount } } });
+    });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Retrè sa a deja trete.' });
+    throw e;
+  }
 
   await notifyUser(withdrawal.userId, {
     title: 'Retrè refize',
@@ -1452,11 +1470,16 @@ adminRouter.post('/loans/:id/approve', requireAdmin, async (req, res) => {
     amount: loan.installmentAmount,
   }));
 
-  await prisma.$transaction([
-    prisma.loan.update({ where: { id: loan.id }, data: { status: 'active', decidedAt: new Date(), decidedBy: req.user.id } }),
-    prisma.user.update({ where: { id: loan.userId }, data: { balance: { increment: loan.amount } } }),
-    prisma.loanInstallment.createMany({ data: installments }),
-  ]);
+  try {
+    await prisma.$transaction(async (tx) => {
+      await claimStatus(tx.loan, loan.id, 'pending', { status: 'active', decidedAt: new Date(), decidedBy: req.user.id });
+      await tx.user.update({ where: { id: loan.userId }, data: { balance: { increment: loan.amount } } });
+      await tx.loanInstallment.createMany({ data: installments });
+    });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Prè sa a deja trete.' });
+    throw e;
+  }
 
   await notifyUser(loan.userId, {
     title: 'Prè apwouve',
@@ -1472,10 +1495,12 @@ adminRouter.post('/loans/:id/reject', requireAdmin, async (req, res) => {
   if (!loan) return res.status(404).json({ error: 'Prè a pa jwenn.' });
   if (loan.status !== 'pending') return res.status(409).json({ error: 'Prè sa a deja trete.' });
 
-  await prisma.loan.update({
-    where: { id: loan.id },
-    data: { status: 'rejected', decidedAt: new Date(), decidedBy: req.user.id },
-  });
+  try {
+    await claimStatus(prisma.loan, loan.id, 'pending', { status: 'rejected', decidedAt: new Date(), decidedBy: req.user.id });
+  } catch (e) {
+    if (isAlreadyProcessed(e)) return res.status(409).json({ error: 'Prè sa a deja trete.' });
+    throw e;
+  }
 
   await notifyUser(loan.userId, {
     title: 'Demand prè refize',

@@ -12,16 +12,16 @@ export async function chargeKybFee(userId) {
   const fee = await KYB_FEE(feeKind(business));
   if (business.kybFeePaidAt || fee <= 0) return 'already';
   const result = await prisma.$transaction(async (tx) => {
-    const fresh = await tx.businessProfile.findUnique({ where: { id: business.id }, select: { kybFeePaidAt: true } });
-    if (fresh.kybFeePaidAt) return 'already';
-    const u = await tx.user.findUnique({ where: { id: userId }, select: { balance: true, feeableBalance: true } });
-    if ((u?.balance ?? 0) < fee) return 'insufficient';
-    const nb = u.balance - fee;
-    await tx.user.update({ where: { id: userId }, data: { balance: nb, feeableBalance: Math.min(u.feeableBalance, nb) } });
+    // Reklame peman an AN PREMYE (kybFeePaidAt null → dat) — 2 demann an menm tan pa ka peye 2 fwa.
+    const claim = await tx.businessProfile.updateMany({ where: { id: business.id, kybFeePaidAt: null }, data: { kybFeePaidAt: new Date() } });
+    if (claim.count === 0) return 'already';
+    // Retire frè a yon fason atomik (pa ekri yon balans kalkile davans — sa t ap efase yon kredi k rive an menm tan).
+    const debit = await tx.user.updateMany({ where: { id: userId, balance: { gte: fee } }, data: { balance: { decrement: fee } } });
+    if (debit.count === 0) throw new Error('KYB_INSUFFICIENT');
+    await tx.$executeRaw`UPDATE "User" SET "feeableBalance" = LEAST("feeableBalance", "balance") WHERE "id" = ${userId}`;
     await tx.platformFee.create({ data: { userId, kind: 'business_opening', amount: fee, note: business.legalName } });
-    await tx.businessProfile.update({ where: { id: business.id }, data: { kybFeePaidAt: new Date() } });
     return 'charged';
-  });
+  }).catch((e) => { if (e.message === 'KYB_INSUFFICIENT') return 'insufficient'; throw e; });
   if (result === 'charged') {
     notifyUser(userId, { title: 'Frè ouvèti kont antrepriz', body: `${fee.toLocaleString('fr-FR')} HTG retire sou balans ou pou verifikasyon antrepriz la.`, type: 'wallet' }).catch(() => {});
     if (business.legalForm === 'pro') notifyAdmins({ title: 'Kont Pwo peye — pou egzamine', body: `${business.tradeName || business.legalName} peye frè ouvèti a. Dosye a pare pou egzamen.`, type: 'kyc' }).catch(() => {});
